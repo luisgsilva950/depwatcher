@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+index=$1
+version=$2
+dist=$(cd "$3" && pwd -P)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+python3 -m venv "$work/env"
+python="$work/env/bin/python"
+hash=$(sha256sum "$dist/depwatcher-$version-py3-none-any.whl" | cut -d' ' -f1)
+cd "$work"
+if [ "$index" = https://test.pypi.org ]; then
+    # Dependencies come from PyPI, not similarly named TestPyPI projects.
+    "$python" -m pip install "$dist/depwatcher-$version-py3-none-any.whl"
+    "$python" -m pip uninstall -y depwatcher
+    printf 'depwatcher==%s --hash=sha256:%s\n' "$version" "$hash" > requirements.txt
+    "$python" -m pip install --index-url "$index/simple/" --only-binary=:all: --no-deps --require-hashes -r requirements.txt
+else
+    # Exercise the user's exact version-pinned install in a fresh environment.
+    PIP_INDEX_URL=https://pypi.org/simple/ PIP_CONFIG_FILE=/dev/null \
+        "$python" -m pip install --report report.json "depwatcher==$version"
+    "$python" -c 'import json, sys; r=json.load(open("report.json")); items=[i for i in r["install"] if i["metadata"]["name"].lower() == "depwatcher"]; assert len(items) == 1 and items[0]["metadata"]["version"] == sys.argv[1] and items[0]["download_info"]["archive_info"]["hashes"]["sha256"] == sys.argv[2]' "$version" "$hash"
+fi
+"$python" -m pip check
+"$python" -c 'import importlib.metadata as m, sys; assert m.version("depwatcher") == sys.argv[1]; assert m.metadata("depwatcher")["Name"] == "depwatcher"' "$version"
+test "$("$work/env/bin/depwatcher" --version)" = "depwatcher $version"
+"$work/env/bin/depwatcher" ecosystems > ecosystems.txt
+grep -q Python ecosystems.txt
+grep -q npm ecosystems.txt

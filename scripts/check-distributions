@@ -17,6 +17,7 @@ for artifact in "$dist"/*.whl "$dist"/*.tar.gz; do
     uv venv "$envdir"
     uv pip install --python "$envdir/bin/python" --require-hashes -r deps.txt
     uv pip install --python "$envdir/bin/python" --no-deps "$artifact"
+    "$envdir/bin/python" -c 'import importlib.metadata as m, sys; assert m.metadata("depwatcher")["Name"] == "depwatcher"; assert m.version("depwatcher") == sys.argv[1]' "$version"
     echo "depwatcher $version" > expected-version.txt
     "$envdir/bin/depwatcher" --version > actual-version.txt
     diff -u expected-version.txt actual-version.txt

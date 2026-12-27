@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Require the package-specific description before promotion to an index."""
+
+import re
+import sys
+import tarfile
+import zipfile
+from email.parser import BytesParser
+from pathlib import Path
+
+version, directory = sys.argv[1:]
+root = Path(directory)
+with zipfile.ZipFile(root / f'depwatcher-{version}-py3-none-any.whl') as wheel:
+    wheel_metadata = wheel.read(f'depwatcher-{version}.dist-info/METADATA')
+with tarfile.open(root / f'depwatcher-{version}.tar.gz', 'r:gz') as sdist:
+    sdist_metadata = sdist.extractfile(f'depwatcher-{version}/PKG-INFO').read()
+for data in (wheel_metadata, sdist_metadata):
+    metadata = BytesParser().parsebytes(data)
+    body = metadata.get_payload(decode=True).decode('utf-8')
+    repo = 'https://github.com/luisgsilva950/depwatcher'
+    links = set(re.findall(r'\]\(([^)]+)\)', body))
+    if (
+        metadata['Name'] != 'depwatcher'
+        or metadata['Version'] != version
+        or metadata['Description-Content-Type'] != 'text/markdown'
+        or not {repo, repo + '/issues', repo + '/blob/master/docs/user-guide.md'} <= links
+        or not all(url.startswith('https://') for url in links)
+        or not re.search(r'!\[[^\]]+\]\(https://raw\.githubusercontent\.com/luisgsilva950/depwatcher/', body)
+    ):
+        sys.exit('package description is not suitable for PyPI')

@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Fetch a pinned GitHub release only after validating its provenance and contents."""
+
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import tarfile
+import zipfile
+from email.parser import BytesParser
+from pathlib import Path
+
+import tomllib
+
+REPO = 'luisgsilva950/depwatcher'
+
+
+def command(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def api(path, *args):
+    return json.loads(command('gh', 'api', path, *args))
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def verify(tag, tag_sha, sums_sha, destination):
+    require(re.fullmatch(r'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', tag), 'invalid tag')
+    require(re.fullmatch(r'[0-9a-f]{40}', tag_sha), 'invalid tag SHA')
+    require(re.fullmatch(r'[0-9a-f]{64}', sums_sha), 'invalid manifest SHA256')
+    version = tag[1:]
+
+    def git(*args):
+        return command('git', *args)
+
+    require(git('rev-parse', f'refs/tags/{tag}^{{commit}}') == tag_sha, 'tag does not match pin')
+    history = git('rev-list', '--first-parent', 'refs/remotes/origin/master').splitlines()
+    if tag_sha in history:
+        source = tag_sha
+    else:
+        parents = git('show', '-s', '--format=%P', tag_sha).split()
+        require(len(parents) == 1, 'release stamp must have one source parent')
+        source = parents[0]
+        require(
+            git('show', '-s', '--format=%s', tag_sha) == f'chore(release): stamp {tag}',
+            'invalid stamp message',
+        )
+        require(
+            git('show', '-s', '--format=%an <%ae>', tag_sha)
+            == 'github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>',
+            'invalid stamp author',
+        )
+        changed = set(git('diff', '--name-only', source, tag_sha).splitlines())
+        require(changed and changed <= {'pyproject.toml', 'uv.lock'}, 'unexpected stamp changes')
+    subprocess.run(
+        ['git', 'merge-base', '--is-ancestor', source, 'refs/remotes/origin/master'], check=True
+    )
+    require(source in history, 'release source is not on master first-parent history')
+    runs = api(
+        f'repos/{REPO}/actions/workflows/native-coverage.yml/runs?event=push&branch=master&head_sha={source}&per_page=100',
+        '--paginate',
+        '--slurp',
+    )
+    require(
+        any(
+            run.get('head_sha') == source
+            and run.get('event') == 'push'
+            and run.get('head_branch') == 'master'
+            and run.get('status') == 'completed'
+            and run.get('conclusion') == 'success'
+            for page in runs
+            for run in page['workflow_runs']
+        ),
+        'no successful native coverage push for source',
+    )
+    release = api(f'repos/{REPO}/releases/tags/{tag}')
+    require(
+        release['tag_name'] == tag and not release['draft'] and not release['prerelease'],
+        'release is not published',
+    )
+    require(release['author']['login'] == 'github-actions[bot]', 'release author is not the bot')
+    require(
+        f'Source merge: https://github.com/{REPO}/commit/{source}' in release['body'].splitlines(),
+        'release source does not match tag provenance',
+    )
+    names = [f'depwatcher-{version}-py3-none-any.whl', f'depwatcher-{version}.tar.gz']
+    expected = set(names + ['SHA256SUMS'])
+    assets = release['assets']
+    require(
+        len(assets) == 3
+        and {asset['name'] for asset in assets} == expected
+        and all(
+            asset['state'] == 'uploaded' and asset['uploader']['login'] == 'github-actions[bot]'
+            for asset in assets
+        ),
+        'unexpected release assets or uploader',
+    )
+    asset_digests = {asset['name']: asset['digest'] for asset in assets}
+    require(asset_digests['SHA256SUMS'] == f'sha256:{sums_sha}', 'manifest asset digest mismatch')
+    destination = Path(destination)
+    require(not destination.exists() or not any(destination.iterdir()), 'destination must be empty')
+    destination.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ['gh', 'release', 'download', tag, '--repo', REPO, '--dir', str(destination)], check=True
+    )
+    manifest = (destination / 'SHA256SUMS').read_bytes()
+    require(hashlib.sha256(manifest).hexdigest() == sums_sha, 'manifest digest mismatch')
+    entries = {}
+    for line in manifest.decode('ascii').splitlines():
+        match = re.fullmatch(r'([0-9a-f]{64}) [ *]([^/]+)', line)
+        require(match and match[2] not in entries, 'invalid manifest')
+        entries[match[2]] = match[1]
+    require(set(entries) == set(names), 'manifest must name exactly both distributions')
+    require(
+        all(asset_digests[name] == f'sha256:{entries[name]}' for name in names),
+        'distribution asset digest mismatch',
+    )
+    dist = destination / 'dist'
+    dist.mkdir()
+    for name in names:
+        path = destination / name
+        require(
+            hashlib.sha256(path.read_bytes()).hexdigest() == entries[name],
+            f'digest mismatch: {name}',
+        )
+        path.rename(dist / name)
+    with zipfile.ZipFile(dist / names[0]) as wheel:
+        metadata = wheel.read(f'depwatcher-{version}.dist-info/METADATA')
+    with tarfile.open(dist / names[1], 'r:gz') as sdist:
+        metadata_sdist = sdist.extractfile(f'depwatcher-{version}/PKG-INFO').read()
+    for data in (metadata, metadata_sdist):
+        parsed = BytesParser().parsebytes(data)
+        require(
+            parsed['Name'] == 'depwatcher' and parsed['Version'] == version,
+            'distribution metadata mismatch',
+        )
+    for name in ('pyproject.toml', 'uv.lock'):
+        data = subprocess.check_output(['git', 'show', f'{tag_sha}:{name}'])
+        tagged = tomllib.loads(data.decode('utf-8'))
+        project = project_record(tagged, name)
+        require(project['version'] == version, f'tag version mismatch in {name}')
+        if source != tag_sha:
+            base = subprocess.check_output(['git', 'show', f'{source}:{name}'])
+            original = tomllib.loads(base.decode('utf-8'))
+            project_record(original, name)['version'] = version
+            require(tagged == original, f'stamp changed more than the version in {name}')
+        (destination / name).write_bytes(data)
+
+
+def project_record(document, name):
+    records = [document['project']] if name == 'pyproject.toml' else document['package']
+    roots = [record for record in records if record['name'] == 'depwatcher']
+    require(len(roots) == 1, f'expected one depwatcher record in {name}')
+    return roots[0]
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 5:
+        sys.exit('usage: verified-release TAG TAG_SHA SUMS_SHA256 DESTINATION')
+    try:
+        verify(*sys.argv[1:])
+    except (ValueError, OSError, subprocess.CalledProcessError, KeyError) as error:
+        sys.exit(f'verified-release: {error}')

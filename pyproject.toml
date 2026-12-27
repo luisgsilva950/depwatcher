@@ -7,7 +7,22 @@ name = "depwatcher"
 version = "0.5.0"
 description = "Dependency auditing with package paths and explicit scan coverage"
 requires-python = ">=3.10"
-readme = "README.md"
+readme = {content-type = "text/markdown", text = """\
+# DepWatcher
+
+Check dependency manifests against OSV for known malware and vulnerabilities.
+Run `depwatcher ecosystems` to list inputs, then `depwatcher scan --tree .` to trace
+findings to their parents. Exit code 2 means the scan was incomplete, even if
+no findings are shown. A clean scan is not a safety guarantee.
+
+[User guide](https://github.com/luisgsilva950/depwatcher/blob/master/docs/user-guide.md) ·
+[Source](https://github.com/luisgsilva950/depwatcher) ·
+[Issues](https://github.com/luisgsilva950/depwatcher/issues)
+
+On macOS, the menu bar also supports recurring scans and local alerts.
+
+![DepWatcher macOS menu in version 0.13.2, showing two pending detections](https://raw.githubusercontent.com/luisgsilva950/depwatcher/v0.13.2/docs/images/menubar-summary.png)
+"""}
 license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [

@@ -1,5 +1,8 @@
 import io
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -73,7 +76,117 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertIn('OSV lookups: 0/1', text)
                 self.assertIn('No OSV lookup completed; no verdict is available', text)
+                self.assertIn('Next: Check skipped inputs and errors, then rescan.', text)
+                self.assertNotIn('Review findings', text)
                 self.assertNotIn('No known malware detected', text)
+
+    def test_filtered_malware_verdict_and_incomplete_next_action(self):
+        package = {
+            'version': '1.0.0',
+            'resolved': 'https://registry.npmjs.org/demo/-/demo-1.0.0.tgz',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lock = json.dumps(
+                {
+                    'lockfileVersion': 3,
+                    'packages': {
+                        '': {'dependencies': {'demo': '*'}},
+                        'node_modules/demo': package,
+                    },
+                }
+            )
+            (root / 'package-lock.json').write_text(lock)
+            (root / 'second').mkdir()
+            (root / 'second/package-lock.json').write_text(lock)
+            store = AlertStore(root / 'alerts')
+            response = {'results': [{'vulns': [{'id': 'MAL-example'}]}]}
+            with (
+                patch('depwatcher.cli.AlertStore', return_value=store),
+                patch('depwatcher.osv.request_batch', return_value=response),
+            ):
+                for incomplete in (False, True):
+                    if incomplete:
+                        (root / 'bad').mkdir()
+                        (root / 'bad/package-lock.json').write_text('invalid')
+                    for tree in (False, True):
+                        args = ['scan', str(root), '--type', 'vulnerability']
+                        if tree:
+                            args.append('--tree')
+                        code, text, _ = self.invoke(args)
+                        self.assertEqual(code, 2 if incomplete else 1)
+                        self.assertIn('Known malware detected', text)
+                        self.assertIn('malware before filtering: 2', text)
+                        self.assertNotIn('MAL-example', text)
+                        self.assertIn('Remove filters to review hidden findings', text)
+                        if not incomplete:
+                            self.assertIn(
+                                'Next: Review the affected packages and dependency paths', text
+                            )
+                        if incomplete:
+                            self.assertIn(
+                                'Review findings, then skipped inputs and errors, and rescan', text
+                            )
+                        code, out, err = self.invoke(args + ['--format', 'json'])
+                        self.assertEqual(code, 2 if incomplete else 1)
+                        report = json.loads(out)
+                        self.assertEqual(report['findings'], [])
+                        self.assertEqual(report['filters']['malware'], 2)
+                        self.assertIn('Scan finished', err)
+                        self.assertNotIn('Review findings', out)
+                        self.assertEqual(store.pending()[0]['malware'], 2)
+                        self.assertEqual(store.pending()[0]['complete'], not incomplete)
+
+    def test_redirected_text_wrappers_use_utf8(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, 'é', 'package-lock.json')
+            path.parent.mkdir()
+            path.write_text('{"lockfileVersion":3,"packages":{"":{}}}', encoding='utf-8')
+            out_bytes, err_bytes = io.BytesIO(), io.BytesIO()
+            out = io.TextIOWrapper(out_bytes, encoding='ascii')
+            err = io.TextIOWrapper(err_bytes, encoding='ascii')
+            with redirect_stdout(out), redirect_stderr(err):
+                code = main(['scan', str(path)])
+            out.flush()
+            err.flush()
+            self.assertEqual(code, 0)
+            self.assertIn('Scan complete', out_bytes.getvalue().decode('utf-8'))
+            self.assertIn('é', err_bytes.getvalue().decode('utf-8'))
+
+    def test_redirected_legacy_streams_emit_utf8(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'projet-é'
+            root.mkdir()
+            path = root / 'package-lock.json'
+            path.write_text('{"lockfileVersion":3,"packages":{"":{}}}', encoding='utf-8')
+            env = dict(os.environ, PYTHONIOENCODING='ascii')
+            for fmt in ('text', 'json'):
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        '-c',
+                        'import sys; from depwatcher.cli import main; sys.exit(main())',
+                        'scan',
+                        str(path),
+                        '--format',
+                        fmt,
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    env=env,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                stdout = result.stdout.decode('utf-8')
+                stderr = result.stderr.decode('utf-8')
+                self.assertIn('projet-é', stderr)
+                self.assertIn('Scanning:', stderr)
+                self.assertIn('Scan finished', stderr)
+                if fmt == 'json':
+                    self.assertEqual(json.loads(stdout)['coverage']['unique_queries'], 0)
+                else:
+                    self.assertIn('Scan complete', stdout)
+                    self.assertIn('No safety verdict is available', stdout)
 
     def test_tree_marks_cycle_and_reports_orphan_without_inventing_a_path(self):
         packages = {'': {'dependencies': {'a': '*'}}}
@@ -140,8 +253,20 @@ class CliTests(unittest.TestCase):
                 self.assertIn('📦  a@1.0.0', tree)
                 self.assertNotIn('GHSA-example', tree)
                 self.assertIn('known malware: 0 · other OSV advisories: 1', final)
+                self.assertIn('No known malware detected in the checked packages', final)
+                self.assertIn('Next: Review the other OSV advisories', final)
                 self.assertIn('⚠️  Other OSV advisory', final)
                 self.assertIn('https://osv.dev/vulnerability/GHSA-example', final)
+                code, filtered, _ = self.invoke(['scan', str(path), '--type', 'malware'])
+                self.assertEqual(code, 0)
+                self.assertIn('Next: Review the other OSV advisories', filtered)
+                self.assertIn('Remove filters to review hidden findings', filtered)
+                self.assertNotIn('GHSA-example', filtered)
+                with patch('depwatcher.osv.request_batch', return_value={'results': [{}]}):
+                    code, clean, _ = self.invoke(['scan', str(path)])
+                self.assertEqual(code, 0)
+                self.assertIn('Next: Scan again after dependency changes.', clean)
+                self.assertNotIn('Review the other OSV advisories', clean)
                 code, out, err = self.invoke(['scan', str(root), '--tree', '--format', 'json'])
                 report = json.loads(out)
                 self.assertEqual(code, 2)

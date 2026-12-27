@@ -11,19 +11,47 @@ uv build --wheel
 
 The [acceptance tests](../tests/test_acceptance.py) exercise a mixed Python/npm [fixture](../tests/fixtures/monorepo) with controlled pip and OSV responses. They can test malware findings and network failures without downloading or executing a malicious package.
 
-CI runs on branch pushes and on opened, updated, or reopened pull requests, including PRs from forks. Use a fork and open a PR if you do not have write access to this repository. Build and verification jobs use read-only permissions. The release job gets write access after verification on the protected branch.
+Branch pushes and pull requests, including forks, run read-only builds and tests. The `build` job stamps one version and produces one wheel, one sdist and `SHA256SUMS`. `Verify (ubuntu-latest)` runs lint, tests and metadata checks, then installs each artifact in a separate environment. `Verify installed wheel (Windows)` verifies the same wheel in a clean environment outside the checkout. The PowerShell check covers drive letters, spaces, accents, CRLF, platform markers, redirected streams, exit codes and persistent alerts with controlled responses. For a local Windows check, use PowerShell 7 in the matching stamped checkout:
 
-CI checks Ruff, runs fixture-based tests, and checks clean installs of both distribution formats on Ubuntu. The desktop smoke check is separate: run `make gui-smoke` in a logged-in macOS desktop session. A successful hosted job with skipped AppKit tests is not evidence that the desktop check passed.
+```powershell
+./scripts/check-windows.ps1 -Dist (Resolve-Path release/dist).Path -Version (uv version --short)
+```
 
-Pull requests upload Ubuntu coverage to [Codecov](https://app.codecov.io/gh/luisgsilva950/depwatcher). The **python-coverage** artifact is the Ubuntu Cobertura report, including modules Linux did not import. Public fork PRs upload without a secret.
+### Native coverage gate
 
-On an upstream `master` push, **Native coverage audit** calls the same Ubuntu build and verification jobs and publishes a single combined coverage report from Linux, macOS (including the desktop and launchd tests), and Windows for that commit. Download **combined-coverage-&lt;full SHA&gt;** from that run for the JSON with exact missing lines and branch outcomes. Release publication requires verified distributions, all three datasets, a successful Codecov upload using `CODECOV_TOKEN`, and zero missing statements and branch outcomes, without rounding ([#18](https://github.com/luisgsilva950/depwatcher/issues/18)).
+**Baseline:** at [`1c403a4`](https://github.com/luisgsilva950/depwatcher/commit/1c403a446bb427ffe2a3279760babf0b9afe81af), a clean Linux run with Python 3.14.10 and coverage.py 7.13.5 ran 245 tests (32 skipped). It covered 2,527/3,259 statements and 1,041/1,164 branch outcomes. The [upstream push](https://github.com/luisgsilva950/depwatcher/actions/runs/47949205788) failed on Windows, so **no three-platform baseline** is available for that SHA. Do not average platform percentages or use the Linux numbers as the combined result.
 
-On pull requests, the CI jobs are `build` and `Verify (ubuntu-latest)`. The separate commit-subject workflow checks Conventional Commit subjects. Neither native coverage nor release publication is part of the PR workflow. Dispatching **Native coverage audit** manually on upstream `master` measures coverage without publishing a release.
+**Native coverage gate** runs on branches and PRs. **Native coverage audit** calls that same gate for upstream `master`, including manual measurements. Each run combines Linux (Python 3.10), Windows and macOS (3.14) data for its checkout SHA. On a PR this is the test merge commit, not the branch tip. All tracked Python modules under `src/depwatcher` must be present, including unimported modules. Missing datasets, missing arcs, missing statements and mismatched inventories fail the gate. One uncovered exit branch fails even if a badge rounds up to 100%.
 
-To audit a combined report, verify the run's event, platform jobs and head SHA before downloading `combined-coverage-<SHA>`. Run `python scripts/coverage-gaps "$sha" coverage.json` from the repository to check the file inventory and list exact missing lines and branch destinations (negative destinations mean exits). A file inventory is not proof of where a report came from. Compare focused before/after runs only with the same source, interpreter and test selection. Prioritize an observable risk, such as a lost alert or a false clean result, not a red line alone.
+The macOS job requires a GUI session and runs AppKit, isolated launchd and Zsh tests without skips. The shell tests check actual plugin behavior, not Python line coverage. Run `make gui-smoke` in a logged-in Mac desktop session for the menu, settings and overview. Run the launchd integration only in a disposable login session with `DEPWATCH_TEST_LAUNCHD=1`.
 
-For a macOS-only PR patch, the separate `reviewed-pr-coverage.yml` workflow accepts a PR number and signed, owner-reviewed head SHA on trusted `master`. Its measurement is not a three-platform result. Do not bypass a failed check; measure again if the head or trusted base moves.
+To inspect local gaps from a clean checkout:
+
+```sh
+covdir=$(mktemp -d)
+export COVERAGE_FILE="$covdir/.coverage"
+uv run --locked coverage run -m unittest discover -s tests
+uv run --locked coverage json -o "$covdir/coverage.json"
+uv run --locked python scripts/coverage-gaps HEAD "$covdir/coverage.json"
+```
+
+For the merge decision, check the event, exact tested SHA and three `measure` jobs. Download `combined-coverage-<full SHA>` from that run and check its `coverage.json` with the final command below.
+
+To reproduce the combination instead, use a clean checkout of that SHA with **no existing `.coverage`**. Download `native-<full SHA>-ubuntu-latest`, `native-<full SHA>-macos-latest` and `native-<full SHA>-windows-latest` from the **same run**. Extract `coverage-data.ubuntu-latest`, `coverage-data.macos-latest` and `coverage-data.windows-latest` directly into `raw/`. Do not substitute a local measurement or mix runs.
+
+```sh
+unset COVERAGE_FILE
+uv sync --locked
+uv run --locked python scripts/combine-native-coverage raw
+uv run --locked coverage json -o coverage.json
+uv run --locked python scripts/coverage-gaps --require-complete HEAD coverage.json
+```
+
+The gate lists every missing line and branch destination (negative destinations mean exits) and returns nonzero on any gap. `uv run --locked python -m unittest discover -s tests -p test_coverage_gaps.py` exercises one missed line, one missed branch and the zero-gap control.
+
+Require the native `report` check in the `master` ruleset along with the CI jobs and **Conventional commit subjects**. Both repository merge preflights require successful PR runs for the current base and head. GitHub ruleset configuration is separate from workflow code. A changed base or head requires fresh evidence. The upstream release job requires the distribution checks, the native gate and a successful upload of its combined XML to [Codecov](https://app.codecov.io/gh/luisgsilva950/depwatcher). A manual audit cannot release.
+
+The PR `python-coverage` artifact and Codecov upload are Ubuntu-only; public forks upload without a token. `reviewed-pr-coverage.yml` measures a signed, owner-reviewed PR head on a Mac. Neither substitutes for the three-platform report or proves how many malicious packages DepWatcher can detect.
 
 ## Versioning and compatibility
 
@@ -39,7 +67,7 @@ The report's `schema_version` tracks the JSON format independently of the packag
 
 ### Releases after merge
 
-Every merge into the protected `master` branch triggers a GitHub Release, including documentation changes. Actions builds the wheel and source distribution once, installs both on Ubuntu, and publishes the verified files with SHA256SUMS. The release notes link to the source merge and include the upgrade command. [GitHub Releases](https://github.com/luisgsilva950/depwatcher/releases)
+Every merge into protected `master`, including documentation changes, starts verification. Only a successful run publishes the tested distributions and `SHA256SUMS` to [GitHub Releases](https://github.com/luisgsilva950/depwatcher/releases). For a security fix, include affected and fixed versions and upgrade steps in the release notes, following the [security policy](../SECURITY.md). Publishing to GitHub does not update Homebrew or PyPI.
 
 The first release was `v0.5.0`. Actions reads Conventional Commits to choose each subsequent version:
 
@@ -55,6 +83,30 @@ Normal releases need no version edit. To graduate to 1.0 deliberately, set `[pro
 
 To recover from an interrupted release, use **Re-run failed jobs** on the original `master` push run of **Native coverage audit**. Publication resumes the draft, uploads missing assets and compares previously uploaded files byte for byte. A conflicting tag or differing file fails publication. Fix a published release with a new merge and version.
 
+### Pin a published release for promotion
+
+Use **Run workflow** on protected upstream `master` only. Before approving a promotion, compare the published release with its successful `master` push, including the source link, bot author, tag and asset digests. Both promotion workflows require:
+
+| Input | Value |
+|---|---|
+| `tag` | The published stable tag, `vX.Y.Z`. |
+| `tag_sha` | Full commit ID from `git rev-parse "refs/tags/$tag^{commit}"` after fetching tags. Use the stamped commit, not its parent. |
+| `sums_sha256` | SHA-256 **of the `SHA256SUMS` file itself**, without `sha256:`. Compare a local `shasum -a 256 SHA256SUMS` with the release asset digest. |
+
+`scripts/verified-release` checks these pins, the first-parent source, successful native push, version-only stamp, published assets, both package metadata records and tagged lockfile. A conflicting pin or changed distribution stops promotion. Never rebuild, retag or substitute local archives.
+
 ### Updating the Homebrew formula
 
-Promote a verified release by opening a PR against [`Formula/depwatcher.rb`](../Formula/depwatcher.rb). Point its URL at the published wheel and copy its digest from that release’s `SHA256SUMS`. Compare the tagged `uv.lock` to the formula resources and update wheel URLs and hashes for any changed runtime dependencies, including Cocoa on macOS. The Homebrew workflow installs the candidate and runs the formula tests and audit before promotion. The formula version follows its wheel URL.
+1. Restrict the `homebrew-promotion` environment to protected `master` and require review. Dispatch [Prepare Homebrew promotion](../.github/workflows/homebrew-promotion.yml) with the three pins. The workflow needs read access only.
+2. Check every job. The formula uses the published wheel and compatible pinned Python 3.14 wheels from the tagged `uv.lock`. Dependency graph or marker changes require review. Apple silicon runners exercise installation, `brew test`, `brew audit`, and upgrades from 0.5.1 and 0.5.3 with schedules enabled and disabled. They verify history, alerts and a new scheduled scan after keg cleanup, including legacy migration both before and after cleanup. **Do not run `scripts/check-homebrew-upgrade` on a personal Mac.**
+3. Download `homebrew-promotion-vX.Y.Z` and review `homebrew.patch` and `INSTRUCTIONS.txt`. On a clean branch from the unchanged `master` used for preparation, run `git apply --check homebrew.patch`, then `git apply homebrew.patch`. If empty, already promoted, or the base changed, stop and reconcile. Open a normal reviewed PR for [`Formula/depwatcher.rb`](../Formula/depwatcher.rb); require the Homebrew install and upgrade jobs. The workflow does not push to the tap.
+4. After merge, verify the public tap with the [user upgrade steps](user-guide.md#homebrew-on-apple-silicon). Check the exact installed version, not just the GitHub tag. A formula-only merge also produces a GitHub Release; it does not need another formula promotion.
+
+### Publishing to TestPyPI and PyPI
+
+The distribution and command are both `depwatcher`. `depwatch` belongs to a different project. Before dispatching, confirm ownership on **each** index or coordinate authorized first registration with the owner. A missing project page or a [pending publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) does not reserve the name.
+
+1. Restrict GitHub environments `testpypi` and `pypi` to protected `master` with required reviewers. On each index configure a GitHub Trusted Publisher for owner `luisgsilva950`, repository `depwatcher`, workflow `pypi.yml` and the matching environment. Do not create a long-lived API token.
+2. Run [Promote verified release to PyPI](../.github/workflows/pypi.yml) with the three pins. Only the two upload jobs can request OIDC identity tokens. They receive the same verified files and do not build or check out project code.
+3. Approve TestPyPI first. Verify the index digests, rendered description, links and screenshot, then inspect the clean installation check. Only the project wheel comes from TestPyPI; dependencies come from PyPI. Reject the production deployment on any discrepancy.
+4. After separate `pypi` approval, require the production digest comparison and clean version-pinned installation, including `pip check`, distribution metadata, `depwatcher --version` and `depwatcher ecosystems`. Confirm the owner account controls the published project. Only then document index-based pip, pipx or uv installs. If an upload succeeded but verification failed, investigate the existing files; do not overwrite or silently skip them.

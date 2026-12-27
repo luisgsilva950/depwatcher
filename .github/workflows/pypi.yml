@@ -1,0 +1,120 @@
+name: Promote verified release to PyPI
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (vX.Y.Z)
+        required: true
+        type: string
+      tag_sha:
+        description: Release tag commit SHA
+        required: true
+        type: string
+      sums_sha256:
+        description: SHA256 of the published SHA256SUMS
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  prepare:
+    if: github.repository == 'luisgsilva950/depwatcher' && github.ref == 'refs/heads/master' && github.ref_protected
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release and package metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TAG_SHA: ${{ inputs.tag_sha }}
+          SUMS_SHA256: ${{ inputs.sums_sha256 }}
+        run: |
+          python3 scripts/verified-release "$TAG" "$TAG_SHA" "$SUMS_SHA256" release
+          python3 scripts/check-pypi-metadata "${TAG#v}" release/dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pypi-distributions
+          path: release/dist/
+          if-no-files-found: error
+
+  test-publish:
+    needs: prepare
+    runs-on: ubuntu-latest
+    environment: testpypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: pypi-distributions
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/
+
+  test-verify:
+    needs: test-publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TAG_SHA: ${{ inputs.tag_sha }}
+          SUMS_SHA256: ${{ inputs.sums_sha256 }}
+        run: python3 scripts/verified-release "$TAG" "$TAG_SHA" "$SUMS_SHA256" release
+      - name: Verify index bytes and installation
+        env:
+          TAG: ${{ inputs.tag }}
+          INDEX: https://test.pypi.org
+        run: |
+          python3 scripts/check-release-index "$INDEX" "${TAG#v}" release/dist
+          scripts/check-index-install "$INDEX" "${TAG#v}" release/dist
+
+  publish:
+    needs: test-verify
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: pypi-distributions
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          packages-dir: dist/
+
+  verify:
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TAG_SHA: ${{ inputs.tag_sha }}
+          SUMS_SHA256: ${{ inputs.sums_sha256 }}
+        run: python3 scripts/verified-release "$TAG" "$TAG_SHA" "$SUMS_SHA256" release
+      - name: Verify index bytes and installation
+        env:
+          TAG: ${{ inputs.tag }}
+          INDEX: https://pypi.org
+        run: |
+          python3 scripts/check-release-index "$INDEX" "${TAG#v}" release/dist
+          scripts/check-index-install "$INDEX" "${TAG#v}" release/dist

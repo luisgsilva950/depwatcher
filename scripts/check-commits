@@ -1,29 +1,59 @@
-#!/bin/sh
-set -eu
-export LC_ALL=C
+#!/usr/bin/env python3
+"""Validate proposed subjects without rewriting existing commits."""
 
-check_subject() {
-    if ! printf '%s\n' "$1" | grep -Eq '^(feat|fix|docs|test|refactor|perf|build|ci|chore|style|revert)(\([a-z0-9][a-z0-9._/-]*\))?!?: [^[:space:]].*$'; then
-        printf 'Invalid commit subject: %s\nExpected type(scope): description, e.g. fix(osv): preserve scan status\n' "$1" >&2
+import re
+import subprocess
+import sys
+from contextlib import nullcontext
+
+BASELINE = '7eae1d52a15a6de89ef9fac1a8262cf6d2340142'
+SUBJECT = re.compile(
+    r'(feat|fix|docs|test|refactor|perf|build|ci|chore|style|revert)'
+    r'(\([a-z0-9][a-z0-9._/-]*\))?!?: \S.*',
+    re.ASCII,
+)
+
+
+def valid_subject(subject):
+    return SUBJECT.fullmatch(subject) is not None
+
+
+def subjects(args):
+    if len(args) == 2 and args[0] == '--file':
+        source = nullcontext(sys.stdin.buffer) if args[1] == '/dev/stdin' else open(args[1], 'rb')
+        with source as message:
+            text = subprocess.check_output(['git', 'stripspace', '--strip-comments'], stdin=message)
+        yield '', text.partition(b'\n')[0].decode('utf-8', 'replace')
+    elif len(args) == 1:
+        # A bad revision must never look like an empty, passing range.
+        command = ['git', 'log', '--format=%h %s', args[0], f'^{BASELINE}', '--']
+        for entry in subprocess.check_output(command).splitlines():
+            commit, _, subject = entry.decode('utf-8', 'replace').partition(' ')
+            yield commit, subject
+    else:
+        print(f'Usage: {sys.argv[0]} REV | --file COMMIT_MSG_FILE', file=sys.stderr)
+        sys.exit(2)
+
+
+def main(args):
+    try:
+        for commit, subject in subjects(args):
+            if not valid_subject(subject):
+                print(f'Invalid commit subject: {subject}', file=sys.stderr)
+                print(
+                    'Expected type(scope): description, e.g. fix(osv): preserve scan status',
+                    file=sys.stderr,
+                )
+                if commit:
+                    print(f'Commit: {commit}', file=sys.stderr)
+                return 1
+    except subprocess.CalledProcessError as error:
+        return error.returncode
+    except OSError as error:
+        print(error, file=sys.stderr)
         return 1
-    fi
-}
+    return 0
 
-if [ "$#" -eq 2 ] && [ "$1" = --file ]; then
-    message=$(git stripspace --strip-comments < "$2")
-    check_subject "$(printf '%s\n' "$message" | sed -n '1p')"
-elif [ "$#" -eq 1 ]; then
-    # Capture first so a bad revision never looks like an empty, passing range.
-    # Existing commits retain their original subjects and IDs.
-    baseline=7eae1d52a15a6de89ef9fac1a8262cf6d2340142
-    subjects=$(git log --format='%h %s' "$1" "^$baseline" --)
-    [ -n "$subjects" ] || exit 0
-    while IFS= read -r entry; do
-        check_subject "${entry#* }" || { printf 'Commit: %s\n' "${entry%% *}" >&2; exit 1; }
-    done <<EOF
-$subjects
-EOF
-else
-    printf 'Usage: %s REV | --file COMMIT_MSG_FILE\n' "$0" >&2
-    exit 2
-fi
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

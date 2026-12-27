@@ -26,7 +26,7 @@ if not schedule.plist.exists():
 # Use the same lock order as a scheduled scan. An active scan can finish first.
 with schedule._lock('running.lock', blocking=False), schedule._lock('settings.lock'):
     if not schedule._owned():
-        sys.exit(0)
+        sys.exit('This LaunchAgent is not owned by DepWatcher.')
     original = schedule.plist.read_bytes()
     agent = plistlib.loads(original)
     args = agent.get('ProgramArguments')

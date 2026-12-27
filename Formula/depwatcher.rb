@@ -3,8 +3,8 @@ class Depwatcher < Formula
 
   desc "Scan dependency manifests for known malware and vulnerabilities"
   homepage "https://github.com/luisgsilva950/depwatcher"
-  url "https://github.com/luisgsilva950/depwatcher/releases/download/v0.5.3/depwatcher-0.5.3-py3-none-any.whl", using: :nounzip
-  sha256 "b1fd820ef287065d88fff6806a780f0bc8ddc635bf1a6ff70503e9a74c61d0e1"
+  url "https://github.com/luisgsilva950/depwatcher/releases/download/v0.13.2/depwatcher-0.13.2-py3-none-any.whl", using: :nounzip
+  sha256 "526ed9e0e8ee9ddfebd10a5ab3e03229b40e843596dd42707367517505aa45fc"
   license "MIT"
 
   depends_on arch: :arm64
@@ -53,15 +53,21 @@ class Depwatcher < Formula
       r.stage { venv.pip_install Dir["*.whl"].fetch(0) }
     end
     venv.pip_install_and_link buildpath/"depwatcher-#{version}-py3-none-any.whl"
-    # LaunchAgents must invoke the current keg even after brew cleanup removes this one.
-    scheduler = libexec/Language::Python.site_packages("python3.14")/"depwatcher/scheduler.py"
-    inreplace scheduler, "Path(sys.executable).with_name('depwatcher')", "'#{opt_libexec}/bin/depwatcher'"
+    # macOS resolves sys.executable into the keg, even when invoked through opt.
+    package = libexec/Language::Python.site_packages("python3.14")/"depwatcher"
+    inreplace [package/"scheduler.py", package/"schedule_cli.py"],
+              "Path(sys.executable).with_name('depwatcher')", (opt_libexec/"bin/depwatcher").to_s.to_json
   end
 
   test do
     assert_equal "depwatcher #{version}", shell_output("#{bin}/depwatcher --version").strip
     assert_match "npm", shell_output("#{bin}/depwatcher ecosystems")
-    system libexec/"bin/python", "-c", "import depwatcher.menubar"
+    system libexec/"bin/python", "-c", <<~PYTHON, opt_libexec/"bin/depwatcher"
+      import sys
+      import depwatcher.menubar
+      from depwatcher.scheduler import Schedule
+      assert Schedule().exe == sys.argv[1]
+    PYTHON
     (testpath/"package-lock.json").write('{"lockfileVersion":3,"packages":{"":{}}}')
     report = JSON.parse(shell_output("#{bin}/depwatcher scan --format json #{testpath}"))
     assert_equal true, report.fetch("coverage").fetch("complete")

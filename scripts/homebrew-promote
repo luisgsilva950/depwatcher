@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Prepare a formula from a verified release directory, without publishing it."""
+
+import hashlib
+import re
+import sys
+from pathlib import Path
+
+import tomllib
+
+
+def prepare(release, formula):
+    release, formula = Path(release), Path(formula)
+    project = tomllib.loads((release / 'pyproject.toml').read_text())['project']
+    version = project['version']
+    if not re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', version):
+        raise ValueError('invalid release version')
+    text = formula.read_text()
+    original = text
+    match = re.search(
+        r'  url "https://github\.com/luisgsilva950/depwatcher/releases/download/v(\d+\.\d+\.\d+)/depwatcher-\1-py3-none-any\.whl", using: :nounzip\n  sha256 "([0-9a-f]{64})"',
+        text,
+    )
+    if not match:
+        raise ValueError('unrecognized formula release')
+    old = tuple(map(int, match[1].split('.')))
+    new = tuple(map(int, version.split('.')))
+    wheel = release / 'dist' / f'depwatcher-{version}-py3-none-any.whl'
+    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    if new < old or (new == old and digest != match[2]):
+        raise ValueError('older version or conflicting same-version wheel')
+    packages = tomllib.loads((release / 'uv.lock').read_text())['package']
+    root = next(p for p in packages if p['name'] == 'depwatcher' and p['version'] == version)
+    expected = {
+        'cvss',
+        'packaging',
+        'pip',
+        'poetry-core',
+        'pyobjc-framework-cocoa',
+        'pyyaml',
+        'tomli',
+    }
+    if {d['name'] for d in root['dependencies']} != expected:
+        raise ValueError('dependency graph changed; update promotion tooling after review')
+    markers = {d['name']: d.get('marker') for d in root['dependencies']}
+    if markers != {
+        name: (
+            "sys_platform == 'darwin'"
+            if name == 'pyobjc-framework-cocoa'
+            else "python_full_version < '3.11'"
+            if name == 'tomli'
+            else None
+        )
+        for name in expected
+    }:
+        raise ValueError('dependency markers changed; review required')
+    names = expected - {'tomli'} | {'pyobjc-core'}
+    resources = []
+    for name in sorted(names):
+        choices = [
+            p
+            for p in packages
+            if p['name'] == name
+            and (
+                name != 'pyobjc-core'
+                or "python_full_version >= '3.11'" in p.get('resolution-markers', [])
+            )
+        ]
+        if len(choices) != 1:
+            raise ValueError(f'ambiguous dependency: {name}')
+        package = choices[0]
+        dependencies = package.get('dependencies', [])
+        if name == 'pyobjc-framework-cocoa':
+            active = [d for d in dependencies if d.get('marker') == "python_full_version >= '3.11'"]
+            if len(active) != 1 or active[0]['name'] != 'pyobjc-core' or len(dependencies) != 2:
+                raise ValueError('Cocoa dependency graph changed; review required')
+            core = next(
+                p
+                for p in packages
+                if p['name'] == 'pyobjc-core'
+                and "python_full_version >= '3.11'" in p.get('resolution-markers', [])
+            )
+            if active[0].get('version') != core['version']:
+                raise ValueError('Cocoa core version mismatch')
+        elif dependencies:
+            raise ValueError(f'transitive dependencies changed: {name}')
+        candidates = [
+            w
+            for w in package['wheels']
+            if re.search(
+                r'-(?:py2\.py3|py3)-none-any\.whl$|-cp314-cp314-macosx_(?:11_0_arm64|10_15_universal2)\.whl$',
+                w['url'],
+            )
+        ]
+        if len(candidates) != 1:
+            raise ValueError(f'no unique compatible wheel: {name}')
+        artifact = candidates[0]
+        # The URL becomes a double-quoted Ruby literal in the generated formula.
+        wheel_name = f"{name.replace('-', '_')}-{package['version']}-"
+        if (
+            not re.fullmatch(
+                r'https://files\.pythonhosted\.org/packages/(?:[0-9a-f]+/)*[A-Za-z0-9._+-]+\.whl',
+                artifact['url'],
+            )
+            or not artifact['url'].rsplit('/', 1)[1].lower().startswith(wheel_name)
+            or not re.fullmatch(r'sha256:[0-9a-f]{64}', artifact['hash'])
+        ):
+            raise ValueError('invalid resource')
+        resources.append(
+            f'  resource "{name}" do\n    url "{artifact["url"]}", using: :nounzip\n    sha256 "{artifact["hash"][7:]}"\n  end\n'
+        )
+    url = f'https://github.com/luisgsilva950/depwatcher/releases/download/v{version}/depwatcher-{version}-py3-none-any.whl'
+    text = (
+        text[: match.start()]
+        + f'  url "{url}", using: :nounzip\n  sha256 "{digest}"'
+        + text[match.end() :]
+    )
+    text, count = re.subn(
+        r'  resource "cvss" do\n.*?(?=  def install\n)',
+        '\n'.join(resources) + '\n',
+        text,
+        count=1,
+        flags=re.S,
+    )
+    if count != 1:
+        raise ValueError('unrecognized formula resources')
+    if new == old and text != original:
+        raise ValueError('same-version formula differs; review manually')
+    formula.write_text(text)
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 3:
+        sys.exit('usage: homebrew-promote VERIFIED_RELEASE FORMULA')
+    try:
+        prepare(*sys.argv[1:])
+    except (ValueError, OSError, KeyError, StopIteration) as error:
+        sys.exit(f'homebrew-promote: {error}')

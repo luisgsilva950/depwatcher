@@ -74,17 +74,22 @@ def _review_alerts(notices):
 
 def _latest(last, history):
     if not last:
-        return 'No scans yet'
+        return 'No scans yet', ''
     run = history[-1] if history and history[-1]['finished_at'] == last['finished_at'] else None
     prefix = 'Last scan' if run else 'Latest across targets'
     when = local_timestamp(last['finished_at'])
     count = run['malware'] if run else None
-    verdict = {
-        0: 'no known malware',
-        1: f'{count} malware detected' if count is not None else 'known malware found',
-        2: 'incomplete' if not count else f'incomplete · at least {count} malware',
-    }.get(last['code'], 'failed · no result')
-    return f'{prefix}: {when} · {verdict}'
+    if last['code'] == 0:
+        verdict = 'Complete · no known malware'
+    elif last['code'] == 1:
+        verdict = 'Complete · known malware found'
+        if count is not None:
+            verdict = f'Complete · {count} malware detected'
+    elif last['code'] == 2:
+        verdict = 'Incomplete' if count is None else f'Incomplete · at least {count} malware'
+    else:
+        verdict = 'Failed · no result'
+    return verdict, f'{prefix}: {when}'
 
 
 class StatusMenu(NSObject, protocols=[objc.protocolNamed('NSMenuDelegate')]):
@@ -113,18 +118,26 @@ class StatusMenu(NSObject, protocols=[objc.protocolNamed('NSMenuDelegate')]):
 
         self.header = A.NSView.alloc().initWithFrame_(NSMakeRect(0, 0, 360, 48))
         self.target_label = A.NSTextField.labelWithString_('DepWatcher')
-        self.target_label.setFont_(A.NSFont.boldSystemFontOfSize_(14))
+        self.target_label.setFont_(A.NSFont.systemFontOfSize_(13))
         self.target_label.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+        self.target_label.setTextColor_(A.NSColor.secondaryLabelColor())
         self.verdict_label = A.NSTextField.wrappingLabelWithString_('Reading schedule…')
+        self.verdict_label.setFont_(A.NSFont.boldSystemFontOfSize_(15))
+        self.timestamp_label = A.NSTextField.labelWithString_('')
+        self.timestamp_label.setFont_(A.NSFont.systemFontOfSize_(12))
+        self.timestamp_label.setTextColor_(A.NSColor.secondaryLabelColor())
+        self.timestamp_label.setFrame_(NSMakeRect(14, 5, 332, 17))
         self.header.addSubview_(self.target_label)
         self.header.addSubview_(self.verdict_label)
+        self.header.addSubview_(self.timestamp_label)
         self.add_item('Scan summary').setView_(self.header)
-        self.notice_row = self.add_item('Review pending alerts…', 'reviewNotices:')
+        self.notice_row = self.add_item('Review alerts…', 'reviewNotices:')
+        self.menu.addItem_(A.NSMenuItem.separatorItem())
+        self.run_now = self.add_item('Scan now', 'scanNow:')
         self.chart = MalwareHistoryChart.alloc().initWithFrame_(NSMakeRect(0, 0, 340, 106))
         self.chart_row = self.add_item('Malware per run')
         self.chart_row.setView_(self.chart)
         self.menu.addItem_(A.NSMenuItem.separatorItem())
-        self.run_now = self.add_item('Run scan now', 'scanNow:')
         self.history_row = self.add_item('History')
         self.history_menu = A.NSMenu.alloc().initWithTitle_('History')
         self.history_menu.setAutoenablesItems_(False)
@@ -145,14 +158,15 @@ class StatusMenu(NSObject, protocols=[objc.protocolNamed('NSMenuDelegate')]):
         self.range_row.setEnabled_(True)
         self.overview = None
         self.overview_notices = None
-        self.add_item('Expand scan overview…', 'showOverview:')
+        self.add_item('Overview…', 'showOverview:')
         self.news_window = None
         self.news_digest = None
         self.last_news_refresh = None
         self.add_item('Security news…', 'showNews:')
         self.settings = self.add_item('Settings…', 'editSettings:')
+        self.settings.setKeyEquivalent_(',')
         self.menu.addItem_(A.NSMenuItem.separatorItem())
-        self.add_item('Quit DepWatcher', 'quitMenu:')
+        self.add_item('Quit DepWatcher', 'quitMenu:').setKeyEquivalent_('q')
         self.item.setMenu_(self.menu)
         self.refresh_notices(display=True)
         # Poll local notices only. Schedule.status() may call launchctl.
@@ -185,19 +199,23 @@ class StatusMenu(NSObject, protocols=[objc.protocolNamed('NSMenuDelegate')]):
         last = state.get('last')
         history = state.get('history', [])
         busy = self.working if not state or self.working != 'Reading schedule…' else None
-        verdict = self.error or busy or _latest(last, history)
+        message = self.error or busy
+        verdict, timestamp = (message, '') if message else _latest(last, history)
         self.verdict_label.setStringValue_(verdict)
         self.verdict_label.setToolTip_(verdict)
+        self.timestamp_label.setStringValue_(timestamp)
+        self.timestamp_label.setToolTip_(timestamp)
         width = 332
         bounds = NSMakeRect(0, 0, width, 1000)
-        height = min(60, max(19, self.verdict_label.cell().cellSizeForBounds_(bounds).height))
-        self.verdict_label.setFrame_(NSMakeRect(14, 4, width, height))
-        self.target_label.setFrame_(NSMakeRect(14, height + 6, width, 19))
-        self.header.setFrameSize_((width + 28, height + 29))
+        height = min(60, max(20, self.verdict_label.cell().cellSizeForBounds_(bounds).height))
+        bottom = 23 if timestamp else 5
+        self.verdict_label.setFrame_(NSMakeRect(14, bottom, width, height))
+        self.target_label.setFrame_(NSMakeRect(14, bottom + height + 2, width, 18))
+        self.header.setFrameSize_((width + 28, bottom + height + 26))
         ready = self.working is None and self.snapshot is not None
         self.settings.setEnabled_(ready)
         self.settings.setHidden_(ready and not config)
-        self.run_now.setTitle_('Run scan now' if config else 'Choose a project…')
+        self.run_now.setTitle_('Scan now' if config else 'Choose project…')
         self.run_now.setAction_('scanNow:' if config else 'editSettings:')
         self.run_now.setEnabled_(ready)
         has_report = bool(state.get('report_exists'))
@@ -263,11 +281,14 @@ class StatusMenu(NSObject, protocols=[objc.protocolNamed('NSMenuDelegate')]):
         if not display:
             return
         self.displayed_notices = notices
-        self.notice_row.setHidden_(not notices)
+        self.notice_row.setHidden_(False)
         self.notice_row.setEnabled_(bool(notices))
         if notices:
-            self.notice_row.setTitle_(f'Review pending alerts… ({count})')
+            self.notice_row.setTitle_(f'Review alerts… ({count})')
             self.notice_row.setToolTip_('\n'.join(safe_text(n['path']) for n in notices))
+        else:
+            self.notice_row.setTitle_('No pending alerts')
+            self.notice_row.setToolTip_(None)
 
     def pollNotices_(self, timer):
         self.refresh_notices()
@@ -335,7 +356,10 @@ class StatusMenu(NSObject, protocols=[objc.protocolNamed('NSMenuDelegate')]):
     def render_overview(self):
         if self.overview and self.overview.window.isVisible():
             self.overview.update(
-                self.snapshot, self.verdict_label.stringValue(), self.overview_notices
+                self.snapshot,
+                self.verdict_label.stringValue(),
+                self.timestamp_label.stringValue(),
+                self.overview_notices,
             )
 
     def showOverview_(self, sender):

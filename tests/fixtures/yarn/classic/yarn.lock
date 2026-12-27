@@ -1,0 +1,11 @@
+# yarn lockfile v1
+
+client@^1.0.0:
+  version "1.0.0"
+  resolved "https://registry.yarnpkg.com/client/-/client-1.0.0.tgz#0123456789abcdef0123456789abcdef01234567"
+  dependencies:
+    helper "^2.0.0"
+
+helper@^2.0.0:
+  version "2.0.0"
+  resolved "https://registry.npmjs.org/helper/-/helper-2.0.0.tgz#0123456789abcdef0123456789abcdef01234567"

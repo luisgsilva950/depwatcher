@@ -1,3 +1,3 @@
-from . import bundler, coursier, npm, nuget, pipenv, pnpm, poetry, python, uv
+from . import bundler, coursier, npm, nuget, pipenv, pnpm, poetry, python, uv, yarn
 
-ADAPTERS = (python, npm, pipenv, bundler, poetry, uv, pnpm, nuget, coursier)
+ADAPTERS = (python, npm, pipenv, bundler, poetry, uv, pnpm, nuget, coursier, yarn)

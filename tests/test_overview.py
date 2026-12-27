@@ -65,6 +65,8 @@ class OverviewWindow(unittest.TestCase):
             window = controller.overview.window
             self.assertTrue(window.isVisible())
             self.assertIn('Choose a project', controller.overview.text.string())
+            self.assertTrue(controller.overview.chart.isHidden())
+            self.assertEqual(controller.overview.pending.stringValue(), 'No pending alerts')
             capture('overview-empty.png')
             window.close()
             state.update(
@@ -83,7 +85,34 @@ class OverviewWindow(unittest.TestCase):
             self.assertIn('agent loaded', controller.overview.text.string())
             self.assertIn('Failed · no result', controller.overview.text.string())
             self.assertIn('Incomplete · at least 1 malware', controller.overview.text.string())
+            self.assertIn('3 malware pending review', controller.overview.text.string())
+            self.assertEqual(controller.overview.pending.stringValue(), '3 malware pending review')
+            self.assertEqual(controller.overview.refresh.keyEquivalent(), 'r')
+            self.assertFalse(controller.overview.chart.isHidden())
+            self.assertIn('Last scan:', controller.overview.timestamp.stringValue())
             capture('overview-history.png')
+            window.setContentSize_(window.contentMinSize())
+            for label in (
+                controller.overview.verdict,
+                controller.overview.timestamp,
+                controller.overview.pending,
+            ):
+                self.assertLessEqual(label.intrinsicContentSize().width, label.frame().size.width)
+            store.pending.return_value = [
+                dict(path='/Demo/sample-project', malware=2, complete=False)
+            ]
+            controller.refresh_notices()
+            self.assertIn('At least 2 malware pending review', controller.overview.text.string())
+            self.assertEqual(
+                controller.overview.pending.stringValue(), 'At least 2 malware pending review'
+            )
+            store.pending.side_effect = OSError('alerts unreadable')
+            controller.refresh_notices()
+            self.assertIn('Pending alerts unavailable.', controller.overview.text.string())
+            self.assertEqual(
+                controller.overview.pending.stringValue(), 'Pending alerts unavailable.'
+            )
+            store.pending.side_effect = None
             schedule.run.assert_not_called()
             store.acknowledge.assert_not_called()
 
@@ -187,7 +216,9 @@ class OverviewWindow(unittest.TestCase):
         wait_until(lambda: controller.working is None)
         error = 'Cannot read schedule: schedule unreadable'
         self.assertEqual(overview.verdict.stringValue(), error)
-        self.assertEqual(overview.text.string(), error)
+        self.assertIn('Schedule unavailable.', overview.text.string())
+        self.assertIn('No pending alerts', overview.text.string())
+        self.assertEqual(overview.timestamp.stringValue(), '')
         self.assertEqual(overview.target.stringValue(), 'Scan overview')
         self.assertFalse(controller.run_now.isEnabled())
 

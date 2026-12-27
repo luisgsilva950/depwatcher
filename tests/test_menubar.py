@@ -25,6 +25,28 @@ class MenuIntegration(unittest.TestCase):
         self.assertIsNone(controller.working)
         self.assertIsNotNone(controller.snapshot)
 
+    def test_latest_verdict_precedes_timestamp_for_each_result(self):
+        ui = import_module('depwatcher.menubar')
+        self.assertEqual(ui._latest(None, []), ('No scans yet', ''))
+        stamp = '2026-01-01T00:00:00+00:00'
+        for code, count, expected in (
+            (0, 0, 'Complete · no known malware'),
+            (1, 2, 'Complete · 2 malware detected'),
+            (2, 0, 'Incomplete · at least 0 malware'),
+            (2, 2, 'Incomplete · at least 2 malware'),
+            (None, None, 'Failed · no result'),
+        ):
+            with self.subTest(code=code, count=count):
+                run = dict(finished_at=stamp, code=code, malware=count)
+                verdict, when = ui._latest(run, [run])
+                self.assertEqual(verdict, expected)
+                self.assertEqual(when, f'Last scan: {ui.local_timestamp(stamp)}')
+        last = dict(finished_at=stamp, code=1)
+        self.assertEqual(ui._latest(last, [])[0], 'Complete · known malware found')
+        last['code'] = 2
+        expected_time = f'Latest across targets: {ui.local_timestamp(stamp)}'
+        self.assertEqual(ui._latest(last, []), ('Incomplete', expected_time))
+
     def test_visible_history_ranges_and_unread_badge(self):
         ui = import_module('depwatcher.menubar')
         cocoa = import_module('Foundation')
@@ -90,13 +112,14 @@ class MenuIntegration(unittest.TestCase):
                 else:
                     self.fail('AppKit did not finish activating before menu tracking')
 
-                # Show the actual NSMenu, inspect the chart while AppKit is tracking,
-                # and dispatch native range menu actions rather than calling handlers.
-                def inspect_range(limit, next_limit):
-                    checked = []
+                # Dispatch each native range action in the same tracking session.
+                # Dismissal of one popup can otherwise cancel the next on macOS.
+                checked = []
+                errors = []
 
-                    def during_tracking(timer):
-                        try:
+                def during_tracking(timer):
+                    try:
+                        for limit, next_limit in [(10, 25), (25, 50), (50, 10)]:
                             window = controller.chart.window()
                             self.assertIsNotNone(window, 'Chart is not attached to a menu window')
                             self.assertTrue(window.isVisible(), 'Menu window is not displayed')
@@ -115,9 +138,7 @@ class MenuIntegration(unittest.TestCase):
                             self.assertIn('Incomplete · at least 0 malware', titles[2])
                             self.assertIn('Incomplete · at least 2 malware', titles[3])
                             self.assertIn('Complete · 0 malware', titles[4])
-                            self.assertEqual(
-                                controller.notice_row.title(), 'Review pending alerts… (3+)'
-                            )
+                            self.assertEqual(controller.notice_row.title(), 'Review alerts… (3+)')
                             self.assertIs(controller.details.menu(), controller.history_menu)
                             self.assertIn(str(root / 'other'), controller.notice_row.toolTip())
                             self.assertTrue(store.pending())
@@ -126,53 +147,32 @@ class MenuIntegration(unittest.TestCase):
                             ranges.performActionForItemAtIndex_(
                                 ranges.indexOfItemWithTag_(next_limit)
                             )
-                            checked.append(True)
-                        except Exception as exc:
-                            checked.append(exc)
-                        finally:
-                            # Escape dismisses this tracking session. Cancelling first
-                            # can leave the keystroke queued for the next popup.
-                            escape = ui.A.NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
-                                ui.A.NSEventTypeKeyDown,
-                                (0, 0),
-                                0,
-                                0,
-                                0,
-                                None,
-                                '\x1b',
-                                '\x1b',
-                                False,
-                                53,
-                            )
-                            app.postEvent_atStart_(escape, True)
-
-                    def timeout(timer):
-                        checked.append(AssertionError(f'Last {limit} runs menu did not dismiss'))
+                            checked.append(limit)
+                    except Exception as exc:
+                        errors.append(exc)
+                    finally:
                         controller.menu.cancelTrackingWithoutAnimation()
 
-                    timer = cocoa.NSTimer.timerWithTimeInterval_repeats_block_(
-                        0.25, False, during_tracking
-                    )
-                    watchdog = cocoa.NSTimer.timerWithTimeInterval_repeats_block_(
-                        2.0, False, timeout
-                    )
-                    loop.addTimer_forMode_(timer, cocoa.NSRunLoopCommonModes)
-                    loop.addTimer_forMode_(timer, ui.A.NSEventTrackingRunLoopMode)
-                    loop.addTimer_forMode_(watchdog, ui.A.NSEventTrackingRunLoopMode)
-                    try:
-                        controller.menu.popUpMenuPositioningItem_atLocation_inView_(
-                            None, (0, 0), button
-                        )
-                    finally:
-                        timer.invalidate()
-                        watchdog.invalidate()
-                    self.assertTrue(checked, f'Last {limit} runs menu closed before inspection')
-                    for result in checked:
-                        if result is not True:
-                            raise result
+                def timeout(timer):
+                    errors.append(AssertionError('History menu did not dismiss'))
+                    controller.menu.cancelTrackingWithoutAnimation()
 
-                for current, following in [(10, 25), (25, 50), (50, 10)]:
-                    inspect_range(current, following)
+                timer = cocoa.NSTimer.timerWithTimeInterval_repeats_block_(
+                    0.25, False, during_tracking
+                )
+                watchdog = cocoa.NSTimer.timerWithTimeInterval_repeats_block_(3.0, False, timeout)
+                loop.addTimer_forMode_(timer, ui.A.NSEventTrackingRunLoopMode)
+                loop.addTimer_forMode_(watchdog, ui.A.NSEventTrackingRunLoopMode)
+                try:
+                    controller.menu.popUpMenuPositioningItem_atLocation_inView_(
+                        None, (0, 0), button
+                    )
+                finally:
+                    timer.invalidate()
+                    watchdog.invalidate()
+                if errors:
+                    raise errors[0]
+                self.assertEqual(checked, [10, 25, 50])
                 self.assertEqual(controller.history_limit, 10)
                 index = controller.menu.indexOfItem_(controller.notice_row)
                 detail = controller.details_menu.itemAtIndex_(0).title()
@@ -241,18 +241,22 @@ class MenuIntegration(unittest.TestCase):
                 schedule.path = root / 'unscanned'
                 controller.start()
                 self.wait_for_status(controller)
-                self.assertIn('Latest across targets', controller.verdict_label.stringValue())
+                self.assertIn('Latest across targets', controller.timestamp_label.stringValue())
                 self.assertFalse(controller.details.isEnabled())
                 self.assertEqual(controller.details_menu.numberOfItems(), 0)
                 self.assertIn('0 recorded', controller.chart.accessibilityLabel())
+                self.assertTrue(controller.chart.isHidden())
                 # First use offers configuration, not a disabled scan or an empty chart.
                 controller.snapshot = {**controller.snapshot, 'config': None, 'last': None}
                 controller.render()
-                self.assertEqual(controller.run_now.title(), 'Choose a project…')
+                self.assertEqual(controller.run_now.title(), 'Choose project…')
+                self.assertEqual(controller.timestamp_label.stringValue(), '')
                 self.assertTrue(controller.run_now.isEnabled())
                 self.assertEqual(controller.run_now.action(), 'editSettings:')
                 self.assertTrue(controller.chart_row.isHidden())
-                self.assertTrue(controller.notice_row.isHidden())
+                self.assertFalse(controller.notice_row.isHidden())
+                self.assertFalse(controller.notice_row.isEnabled())
+                self.assertEqual(controller.notice_row.title(), 'No pending alerts')
             finally:
                 controller.close()
 
@@ -277,12 +281,12 @@ class MenuIntegration(unittest.TestCase):
                     with patch.object(ui, 'edit_settings', side_effect=[None, (config, False)]):
                         controller.menu.performActionForItemAtIndex_(index)
                         self.assertIsNone(schedule.status()['config'])
-                        self.assertEqual(controller.run_now.title(), 'Choose a project…')
+                        self.assertEqual(controller.run_now.title(), 'Choose project…')
                         controller.menu.performActionForItemAtIndex_(index)
                         self.wait_for_status(controller)
                     self.assertEqual(schedule.status()['config'], config)
                     self.assertEqual(controller.target_label.stringValue(), 'demo-project')
-                    self.assertEqual(controller.run_now.title(), 'Run scan now')
+                    self.assertEqual(controller.run_now.title(), 'Scan now')
 
                     alert = ui.A.NSAlert.alloc().init()
                     with (

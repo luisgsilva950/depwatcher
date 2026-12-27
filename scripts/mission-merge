@@ -11,7 +11,10 @@ from urllib.parse import quote
 REPO = 'luisgsilva950/depwatcher'
 API = f'repos/{REPO}'
 WORKFLOWS = {
-    'ci.yml': {'build', 'Verify (ubuntu-latest)'},
+    'ci.yml': {'build', 'Verify (ubuntu-latest)', 'Verify installed wheel (Windows)'},
+    'native-gate.yml': {
+        'measure (ubuntu-latest)', 'measure (macos-latest)', 'measure (windows-latest)', 'report',
+    },
     'commit-subjects.yml': {'Conventional commit subjects'},
 }
 PR_QUERY = '''query($url: URI!) { resource(url: $url) { ... on PullRequest {
@@ -103,13 +106,11 @@ def check_workflow(file, jobs, branch, number, sha, base, default='master'):
     passed = set()
     for job in attempt['jobs']:
         name = job['name']
-        allow_skip = file == 'ci.yml' and name == 'Publish GitHub Release'
-        require(job['status'] == 'completed' and (
-            job['conclusion'] == 'success' or (allow_skip and job['conclusion'] == 'skipped')
-        ), f'{file}: {name!r} did not succeed')
+        require(name in jobs and name not in passed, f'{file}: unexpected or duplicate job {name!r}')
+        require(job['status'] == 'completed' and job['conclusion'] == 'success',
+                f'{file}: {name!r} did not succeed')
         passed.add(name)
-    require(jobs <= passed, f'{file}: missing required jobs {sorted(jobs - passed)}')
-    return run
+    require(jobs == passed, f'{file}: missing required jobs {sorted(jobs - passed)}')
 
 
 def main(argv=None):
