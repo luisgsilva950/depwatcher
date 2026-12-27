@@ -45,10 +45,14 @@ jobs:
           brew audit "$formula"
 
   schedule-upgrade:
+    # Share one macOS slot per workflow run without hiding failures in other cases.
+    needs: install
+    if: ${{ !cancelled() }}
     runs-on: macos-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         schedule: [enabled, disabled]
         old_version: ['0.5.1', '0.5.3']
