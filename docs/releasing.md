@@ -11,7 +11,7 @@ uv build --wheel
 
 The [acceptance tests](../tests/test_acceptance.py) exercise a mixed Python/npm [fixture](../tests/fixtures/monorepo) with controlled pip and OSV responses. They can test malware findings and network failures without downloading or executing a malicious package.
 
-CI uses [repository-owned actions](../.github/actions) at the workflow commit. Keep the owner-only and full-SHA policies enabled. When updating CI tools, verify the platform-specific release checksums and review changes to the artifact client's npm lockfile. These tools are for hosted runners, not scanner dependencies.
+Allow **Actions created by GitHub** and keep the full-commit-SHA policy enabled. CI pins GitHub's `actions/checkout`, `actions/upload-artifact` and `actions/download-artifact` to verified commits. The [repository-owned actions](../.github/actions) install uv and run the Codecov CLI at pinned versions. Verify the release checksums for each platform when updating these tools.
 
 Branch pushes and pull requests, including forks, run read-only builds and tests. The `build` job stamps one version and produces one wheel, one sdist and `SHA256SUMS`. `Verify (ubuntu-latest)` runs lint, tests and metadata checks, then installs each artifact in a separate environment. `Verify installed wheel (Windows)` verifies the same wheel in a clean environment outside the checkout. The PowerShell check covers drive letters, spaces, accents, CRLF, platform markers, redirected streams, exit codes and persistent alerts with controlled responses. For a local Windows check, use PowerShell 7 in the matching stamped checkout:
 
@@ -53,7 +53,9 @@ The gate lists every missing line and branch destination (negative destinations 
 
 Require the native `report` check in the `master` ruleset along with the CI jobs and **Conventional commit subjects**. Both repository merge preflights require successful PR runs for the current base and head. GitHub ruleset configuration is separate from workflow code. A changed base or head requires fresh evidence. The upstream release job requires the distribution checks, the native gate and a successful upload of its combined XML to [Codecov](https://app.codecov.io/gh/luisgsilva950/depwatcher). A manual audit cannot release.
 
-The PR `python-coverage` artifact and Codecov upload are Ubuntu-only; public forks upload without a token. `reviewed-pr-coverage.yml` measures a signed, owner-reviewed PR head on a Mac. Neither substitutes for the three-platform report or proves how many malicious packages DepWatcher can detect.
+On pull requests, `report` sends the combined XML to Codecov for the PR head SHA, number and branch. The job summary identifies the tested merge SHA and lists the exact statement and branch counts. A real coverage gap still reaches Codecov and fails the gate. If a native dataset is missing, no partial report is submitted. Public forks upload without a token.
+
+The `python-coverage` artifact is an Ubuntu-only diagnostic, not the PR result. `reviewed-pr-coverage.yml` separately measures a signed, owner-reviewed PR head on a Mac. Neither substitutes for the three-platform report or measures how many malicious packages DepWatcher can detect.
 
 ## Versioning and compatibility
 

@@ -25,7 +25,11 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - uses: $/.github/actions/checkout
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/coverage-pr-head "$PR" "$SHA"
@@ -56,9 +60,10 @@ jobs:
           cd "$RUNNER_TEMP/measured"
           uv sync --locked
           uv run --locked coverage run --context="$MEASUREMENT" --data-file="$RUNNER_TEMP/native-data" -m unittest discover -v -s tests
-      - uses: $/.github/actions/artifact
+          test -f "$RUNNER_TEMP/native-data" && test ! -L "$RUNNER_TEMP/native-data"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          operation: upload
+          if-no-files-found: error
           name: raw-${{ github.run_attempt }}-${{ inputs.sha }}
           path: ${{ runner.temp }}/native-data
 
@@ -69,11 +74,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: $/.github/actions/checkout
-      - uses: $/.github/actions/setup-uv
-      - uses: $/.github/actions/artifact
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          operation: download
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: $/.github/actions/setup-uv
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
           name: raw-${{ github.run_attempt }}-${{ inputs.sha }}
           path: ${{ runner.temp }}/raw
       - name: Regenerate XML without executing the candidate or using its configuration
@@ -84,10 +92,10 @@ jobs:
           python3 -I scripts/coverage-pr-source "$SHA" "$RUNNER_TEMP/source"
           cd "$RUNNER_TEMP/source"
           "$GITHUB_WORKSPACE/.venv/bin/python" -I "$GITHUB_WORKSPACE/scripts/coverage-pr-report" "$RUNNER_TEMP/raw/native-data" "$MEASUREMENT" "$RUNNER_TEMP/coverage.xml"
-      - uses: $/.github/actions/artifact
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: artifact
         with:
-          operation: upload
+          if-no-files-found: error
           name: validated-${{ github.run_attempt }}-${{ inputs.sha }}
           path: ${{ runner.temp }}/coverage.xml
       - name: Validated XML artifact ${{ steps.artifact.outputs.artifact-id }}

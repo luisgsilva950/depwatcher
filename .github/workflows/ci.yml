@@ -17,7 +17,11 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: $/.github/actions/checkout
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - uses: $/.github/actions/setup-uv
       - id: version
         run: |
@@ -30,16 +34,16 @@ jobs:
         run: |
           SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
           export SOURCE_DATE_EPOCH
-          uv build --out-dir release/dist
-          cp pyproject.toml uv.lock release/
-          cd release/dist
+          uv build --out-dir "$RUNNER_TEMP/release/dist"
+          cp pyproject.toml uv.lock "$RUNNER_TEMP/release/"
+          cd "$RUNNER_TEMP/release/dist"
           sha256sum "depwatcher-$VERSION-py3-none-any.whl" "depwatcher-$VERSION.tar.gz" > SHA256SUMS
-      - uses: $/.github/actions/artifact
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          operation: upload
           name: distributions
-          path: release/
-          overwrite: 'true'
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          overwrite: ${{ github.run_attempt > 1 }}
   verify:
     needs: build
     if: github.event.deleted != true
@@ -47,7 +51,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: $/.github/actions/checkout
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - uses: $/.github/actions/setup-uv
       - run: uv sync --locked
       - name: Lint and formatting
@@ -56,16 +64,15 @@ jobs:
         run: |
           uv run --locked coverage run -m unittest discover -v -s tests
           uv run --locked coverage xml -o "$RUNNER_TEMP/coverage.xml"
-      - name: Save Cobertura report
-        uses: $/.github/actions/artifact
+      - name: Save Ubuntu coverage for diagnostics
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          operation: upload
           name: python-coverage
           path: ${{ runner.temp }}/coverage.xml
-          overwrite: 'true'
-      - uses: $/.github/actions/artifact
+          if-no-files-found: error
+          overwrite: ${{ github.run_attempt > 1 }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          operation: download
           name: distributions
           path: release
       - name: Smoke-test installed wheel and sdist
@@ -76,28 +83,24 @@ jobs:
           test "$(uv version --short)" = "$VERSION"
           python3 scripts/check-pypi-metadata "$VERSION" release/dist
           scripts/check-distributions release/dist
-      - name: Upload coverage to Codecov
-        # The default branch publishes the native union, not this Ubuntu-only report.
-        if: github.event_name == 'pull_request'
-        uses: $/.github/actions/codecov
-        env:
-          CODECOV_TOKEN: ${{ github.event.pull_request.head.repo.full_name == github.repository && secrets.CODECOV_TOKEN || '' }}
-        with:
-          file: ${{ runner.temp }}/coverage.xml
-          commit: ${{ github.event.pull_request.head.sha }}
-          pr: ${{ github.event.pull_request.number }}
-          branch: ${{ github.head_ref }}
   windows:
     needs: build
     name: Verify installed wheel (Windows)
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: $/.github/actions/checkout
-      - uses: $/.github/actions/setup-uv
-      - uses: $/.github/actions/artifact
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          operation: download
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+      - uses: $/.github/actions/setup-uv
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
           name: distributions
           path: release
       - name: Install the verified wheel and exercise the command outside the checkout

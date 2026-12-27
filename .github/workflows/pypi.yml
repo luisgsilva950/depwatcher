@@ -27,7 +27,11 @@ jobs:
       wheel: ${{ steps.verified.outputs.wheel }}
       sdist: ${{ steps.verified.outputs.sdist }}
     steps:
-      - uses: $/.github/actions/checkout
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - name: Verify release and package metadata
         id: verified
         env:
@@ -88,7 +92,11 @@ jobs:
     needs: test-publish
     runs-on: ubuntu-latest
     steps:
-      - uses: $/.github/actions/checkout
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - name: Verify release provenance
         env:
           GH_TOKEN: ${{ github.token }}
@@ -119,7 +127,11 @@ jobs:
     needs: publish
     runs-on: ubuntu-latest
     steps:
-      - uses: $/.github/actions/checkout
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - name: Verify release provenance
         env:
           GH_TOKEN: ${{ github.token }}
