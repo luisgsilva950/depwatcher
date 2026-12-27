@@ -8,11 +8,9 @@ jobs:
     if: github.event.deleted != true
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: $/.github/actions/checkout
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
+          sha: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Validate proposed commit subjects
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -25,6 +23,10 @@ jobs:
             base=$BEFORE
           else
             base="refs/remotes/origin/$DEFAULT_BRANCH"
+          fi
+          if [ -z "$base" ]; then
+            echo "Missing commit range base" >&2
+            exit 1
           fi
           if [ "$base" = "0000000000000000000000000000000000000000" ]; then
             scripts/check-commits HEAD

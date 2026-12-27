@@ -2,9 +2,9 @@ name: Homebrew
 on:
   push:
     branches: ['**']
-    paths: ['Formula/**', 'scripts/check-homebrew-upgrade', 'cmd/brew-depwatcher-migrate-schedule', '.github/workflows/homebrew.yml']
+    paths: ['Formula/**', '.github/actions/checkout/**', 'scripts/check-homebrew-upgrade', 'cmd/brew-depwatcher-migrate-schedule', '.github/workflows/homebrew.yml']
   pull_request:
-    paths: ['Formula/**', 'scripts/check-homebrew-upgrade', 'cmd/brew-depwatcher-migrate-schedule', '.github/workflows/homebrew.yml']
+    paths: ['Formula/**', '.github/actions/checkout/**', 'scripts/check-homebrew-upgrade', 'cmd/brew-depwatcher-migrate-schedule', '.github/workflows/homebrew.yml']
 
 permissions:
   contents: read
@@ -19,9 +19,7 @@ jobs:
     steps:
       - name: Isolate Homebrew trust settings
         run: echo "XDG_CONFIG_HOME=$RUNNER_TEMP/homebrew-config" >> "$GITHUB_ENV"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - uses: $/.github/actions/checkout
       - name: Install and test the formula on Apple silicon
         run: |
           test "$(uname -m)" = arm64
@@ -61,10 +59,7 @@ jobs:
     steps:
       - name: Isolate Homebrew trust settings
         run: echo "XDG_CONFIG_HOME=$RUNNER_TEMP/homebrew-config" >> "$GITHUB_ENV"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
+      - uses: $/.github/actions/checkout
       - name: Verify schedules and pending alerts after keg cleanup
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}

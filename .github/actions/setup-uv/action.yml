@@ -1,0 +1,88 @@
+name: Set up uv and Python
+description: Install the pinned uv release and a managed Python interpreter
+inputs:
+  python-version:
+    description: Python version to install
+    default: '3.14'
+    required: false
+runs:
+  using: composite
+  steps:
+    - name: Install uv and Python
+      shell: bash
+      env:
+        PYTHON_VERSION: ${{ inputs.python-version }}
+      run: |
+        set -euo pipefail
+
+        case "$PYTHON_VERSION" in
+          3.10|3.14) ;;
+          *) echo "Unsupported Python version: $PYTHON_VERSION" >&2; exit 1 ;;
+        esac
+
+        case "$RUNNER_OS/$RUNNER_ARCH" in
+          Linux/X64)
+            archive='uv-x86_64-unknown-linux-gnu.tar.gz'
+            digest=1468ebd5a5541121837c5a2817b9972ba6090fa6caa3d142620850a47fb75154
+            ;;
+          macOS/ARM64)
+            archive='uv-aarch64-apple-darwin.tar.gz'
+            digest=a9c1b29002cf3c83f07fa9cd8a887a3be0107d90e23189721221e7257db8e3d6
+            ;;
+          Windows/X64)
+            archive='uv-x86_64-pc-windows-msvc.zip'
+            digest=088962f9e7b7bd9ea740c04c650b2a21c8928c345bd99ac24350dc924dba656c
+            ;;
+          *) echo "Unsupported runner: $RUNNER_OS/$RUNNER_ARCH" >&2; exit 1 ;;
+        esac
+
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          temp_root=$(cygpath -u "$RUNNER_TEMP")
+        else
+          temp_root=$RUNNER_TEMP
+        fi
+        setup_dir=$(mktemp -d "$temp_root/depwatch-uv.XXXXXXXX")
+        cd "$setup_dir"
+        curl --fail --location --silent --show-error --output "$archive" \
+          "https://github.com/astral-sh/uv/releases/download/0.13.0/$archive"
+        if [[ "$RUNNER_OS" == macOS ]]; then
+          actual=$(shasum -a 256 "$archive" | awk '{print $1}')
+        else
+          actual=$(sha256sum "$archive" | awk '{print $1}')
+        fi
+        if [[ "$actual" != "$digest" ]]; then
+          echo 'uv archive SHA256 mismatch' >&2
+          exit 1
+        fi
+
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          export UV_ARCHIVE_PATH UV_EXTRACT_DIR
+          UV_ARCHIVE_PATH=$(cygpath -w "$setup_dir/$archive")
+          mkdir "$setup_dir/bin"
+          UV_EXTRACT_DIR=$(cygpath -w "$setup_dir/bin")
+          powershell.exe -NoProfile -NonInteractive -Command \
+            'Expand-Archive -LiteralPath $env:UV_ARCHIVE_PATH -DestinationPath $env:UV_EXTRACT_DIR'
+          uv_native=$(powershell.exe -NoProfile -NonInteractive -Command \
+            '$files = @(Get-ChildItem -LiteralPath $env:UV_EXTRACT_DIR -Filter uv.exe -File -Recurse); if ($files.Count -ne 1) { throw "Expected exactly one uv.exe" }; $files[0].FullName' | tr -d '\r')
+          uv=$(cygpath -u "$uv_native")
+          uv_dir=$(dirname "$uv")
+          export UV_PYTHON_INSTALL_DIR
+          UV_PYTHON_INSTALL_DIR=$(cygpath -w "$setup_dir/python")
+        else
+          tar -xzf "$archive"
+          uv_dir="$setup_dir/${archive%.tar.gz}"
+          uv="$uv_dir/uv"
+          export UV_PYTHON_INSTALL_DIR="$setup_dir/python"
+        fi
+
+        export UV_NO_CONFIG=1
+        "$uv" python install --no-bin "$PYTHON_VERSION"
+        python_path=$("$uv" python find --managed-python "$PYTHON_VERSION" | tr -d '\r')
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          python_dir=$(cygpath -w "$(dirname "$(cygpath -u "$python_path")")")
+          uv_dir=$(cygpath -w "$uv_dir")
+        else
+          python_dir=$(dirname "$python_path")
+        fi
+        printf '%s\n%s\n' "$uv_dir" "$python_dir" >> "$GITHUB_PATH"
+        printf 'UV_PYTHON=%s\nUV_PYTHON_INSTALL_DIR=%s\n' "$python_path" "$UV_PYTHON_INSTALL_DIR" >> "$GITHUB_ENV"

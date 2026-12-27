@@ -17,15 +17,8 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: '0.13.0'
-          python-version: '3.14'
-          enable-cache: false
+      - uses: $/.github/actions/checkout
+      - uses: $/.github/actions/setup-uv
       - id: version
         run: |
           version=$(python3 scripts/release-version)
@@ -41,12 +34,12 @@ jobs:
           cp pyproject.toml uv.lock release/
           cd release/dist
           sha256sum "depwatcher-$VERSION-py3-none-any.whl" "depwatcher-$VERSION.tar.gz" > SHA256SUMS
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: $/.github/actions/artifact
         with:
+          operation: upload
           name: distributions
           path: release/
-          if-no-files-found: error
-          overwrite: true
+          overwrite: 'true'
   verify:
     needs: build
     if: github.event.deleted != true
@@ -54,14 +47,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: '0.13.0'
-          python-version: '3.14'
-          enable-cache: false
+      - uses: $/.github/actions/checkout
+      - uses: $/.github/actions/setup-uv
       - run: uv sync --locked
       - name: Lint and formatting
         run: make lint
@@ -70,14 +57,15 @@ jobs:
           uv run --locked coverage run -m unittest discover -v -s tests
           uv run --locked coverage xml -o "$RUNNER_TEMP/coverage.xml"
       - name: Save Cobertura report
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: $/.github/actions/artifact
         with:
+          operation: upload
           name: python-coverage
           path: ${{ runner.temp }}/coverage.xml
-          if-no-files-found: error
-          overwrite: true
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+          overwrite: 'true'
+      - uses: $/.github/actions/artifact
         with:
+          operation: download
           name: distributions
           path: release
       - name: Smoke-test installed wheel and sdist
@@ -91,29 +79,25 @@ jobs:
       - name: Upload coverage to Codecov
         # The default branch publishes the native union, not this Ubuntu-only report.
         if: github.event_name == 'pull_request'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: $/.github/actions/codecov
+        env:
+          CODECOV_TOKEN: ${{ github.event.pull_request.head.repo.full_name == github.repository && secrets.CODECOV_TOKEN || '' }}
         with:
-          files: ${{ runner.temp }}/coverage.xml
-          disable_search: true
-          plugins: noop
-          fail_ci_if_error: true
-          token: ${{ github.event.pull_request.head.repo.full_name == github.repository && secrets.CODECOV_TOKEN || '' }}
+          file: ${{ runner.temp }}/coverage.xml
+          commit: ${{ github.event.pull_request.head.sha }}
+          pr: ${{ github.event.pull_request.number }}
+          branch: ${{ github.head_ref }}
   windows:
     needs: build
     name: Verify installed wheel (Windows)
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: $/.github/actions/checkout
+      - uses: $/.github/actions/setup-uv
+      - uses: $/.github/actions/artifact
         with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: '0.13.0'
-          python-version: '3.14'
-          enable-cache: false
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
-        with:
+          operation: download
           name: distributions
           path: release
       - name: Install the verified wheel and exercise the command outside the checkout

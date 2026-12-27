@@ -22,12 +22,14 @@ jobs:
   prepare:
     if: github.repository == 'luisgsilva950/depwatcher' && github.ref == 'refs/heads/master' && github.ref_protected
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.verified.outputs.tag }}
+      wheel: ${{ steps.verified.outputs.wheel }}
+      sdist: ${{ steps.verified.outputs.sdist }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
+      - uses: $/.github/actions/checkout
       - name: Verify release and package metadata
+        id: verified
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
@@ -36,11 +38,14 @@ jobs:
         run: |
           python3 scripts/verified-release "$TAG" "$TAG_SHA" "$SUMS_SHA256" release
           python3 scripts/check-pypi-metadata "${TAG#v}" release/dist
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: pypi-distributions
-          path: release/dist/
-          if-no-files-found: error
+          cd release/dist
+          wheel=$(sha256sum "depwatcher-${TAG#v}-py3-none-any.whl")
+          sdist=$(sha256sum "depwatcher-${TAG#v}.tar.gz")
+          {
+            echo "tag=$TAG"
+            echo "wheel=${wheel%% *}"
+            echo "sdist=${sdist%% *}"
+          } >> "$GITHUB_OUTPUT"
 
   test-publish:
     needs: prepare
@@ -48,24 +53,42 @@ jobs:
     environment: testpypi
     permissions:
       id-token: write
-    steps:
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
-        with:
-          name: pypi-distributions
-          path: dist
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
-        with:
-          repository-url: https://test.pypi.org/legacy/
-          packages-dir: dist/
+    env:
+      INDEX: https://test.pypi.org
+      UPLOAD: https://test.pypi.org/legacy/
+    steps: &publish_steps
+      - uses: $/.github/actions/setup-uv
+      - name: Fetch and publish only the two verified release files
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          WHEEL_SHA256: ${{ needs.prepare.outputs.wheel }}
+          SDIST_SHA256: ${{ needs.prepare.outputs.sdist }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$WHEEL_SHA256" =~ ^[0-9a-f]{64}$ && "$SDIST_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          version=${TAG#v}
+          wheel="depwatcher-$version-py3-none-any.whl"
+          sdist="depwatcher-$version.tar.gz"
+          cd "$(mktemp -d)"
+          for file in "$wheel" "$sdist"; do
+            curl --proto '=https' -fsSL -o "$file" \
+              "https://github.com/luisgsilva950/depwatcher/releases/download/$TAG/$file"
+          done
+          printf '%s  %s\n' "$WHEEL_SHA256" "$wheel" "$SDIST_SHA256" "$sdist" | sha256sum --strict -c -
+          # uv may treat identical uploads as successful. Reject existing versions first.
+          status=$(curl -sS -o /dev/null -w '%{http_code}' "$INDEX/pypi/depwatcher/$version/json")
+          if [[ "$status" != 404 ]]; then
+            echo "Expected an unpublished version on $INDEX (HTTP $status); investigate before retrying." >&2
+            exit 1
+          fi
+          uv publish --no-config --trusted-publishing always --publish-url "$UPLOAD" "$wheel" "$sdist"
 
   test-verify:
     needs: test-publish
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
+      - uses: $/.github/actions/checkout
       - name: Verify release provenance
         env:
           GH_TOKEN: ${{ github.token }}
@@ -82,28 +105,21 @@ jobs:
           scripts/check-index-install "$INDEX" "${TAG#v}" release/dist
 
   publish:
-    needs: test-verify
+    needs: [prepare, test-verify]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
       id-token: write
-    steps:
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
-        with:
-          name: pypi-distributions
-          path: dist
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
-        with:
-          packages-dir: dist/
+    env:
+      INDEX: https://pypi.org
+      UPLOAD: https://upload.pypi.org/legacy/
+    steps: *publish_steps
 
   verify:
     needs: publish
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
+      - uses: $/.github/actions/checkout
       - name: Verify release provenance
         env:
           GH_TOKEN: ${{ github.token }}
