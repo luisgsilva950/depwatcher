@@ -127,7 +127,7 @@ def scan(target: Path, tree=False):
         errors.append(
             {
                 'project': None,
-                'message': f'⚠️  {why}: {target}. Expected requirements*.txt, package-lock.json, Pipfile.lock, Gemfile.lock, poetry.lock, uv.lock, pnpm-lock.yaml, *.spdx.json or coursier-report.json.',
+                'message': f'⚠️  {why}: {target}. Expected requirements*.txt, package-lock.json, yarn.lock, Pipfile.lock, Gemfile.lock, poetry.lock, uv.lock, pnpm-lock.yaml, *.spdx.json or coursier-report.json.',
             }
         )
 
@@ -144,7 +144,7 @@ def scan(target: Path, tree=False):
             entry=graph.project,
             basis=graph.basis,
             environment=graph.environment,
-            files=sorted(os.path.relpath(p, base) for p in graph.files),
+            files=sorted(Path(os.path.relpath(p, base)).as_posix() for p in graph.files),
             occurrences=len(graph.nodes) - 1,
         )
         if tree:

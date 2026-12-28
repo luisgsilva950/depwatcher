@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""Compare index files to the verified release, never accepting rebuilt bytes."""
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+from urllib.request import urlopen
+
+index, version, directory = sys.argv[1:]
+if index not in ('https://test.pypi.org', 'https://pypi.org'):
+    sys.exit('unexpected index')
+with urlopen(f'{index}/pypi/depwatcher/{version}/json', timeout=30) as response:
+    release = json.load(response)
+expected = {
+    path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in Path(directory).iterdir()
+}
+actual = {item['filename']: item['digests']['sha256'] for item in release['urls']}
+if (
+    len(expected) != 2
+    or actual != expected
+    or release['info']['name'] != 'depwatcher'
+    or release['info']['version'] != version
+):
+    sys.exit('index release differs from verified distributions')

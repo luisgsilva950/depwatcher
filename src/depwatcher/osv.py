@@ -67,12 +67,25 @@ def _rating(entry):
     return None
 
 
-def severity(detail, ecosystem, package):
+def severity(detail, ecosystem, package, version=None):
     try:
         levels = set()
         for entry in detail.get('affected', []):
             coord = entry.get('package', {})
             if coord.get('ecosystem') == ecosystem and coord.get('name') == package:
+                versions = entry.get('versions')
+                if 'versions' in entry and (
+                    not isinstance(versions, list)
+                    or any(not isinstance(item, str) for item in versions)
+                ):
+                    raise ValueError('Invalid OSV affected versions.')
+                if (
+                    version is not None
+                    and versions is not None
+                    and not entry.get('ranges')
+                    and version not in versions
+                ):
+                    continue
                 levels.add(_rating(entry))
         # Do not borrow a score from an unrelated package or version range.
         if len(levels) == 1 and None not in levels:

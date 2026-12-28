@@ -138,7 +138,7 @@ class ScanAcceptance(unittest.TestCase):
         self.assertCountEqual([p['id'] for p in report['projects']], [BACKEND, FRONTEND])
         self.resolve.assert_called_once()
         for project in report['projects']:
-            self.assertTrue(project['entry'])
+            self.assertIn(project['entry'], project['files'])
             self.assertTrue(project['basis'])
         hits = self.hits(report, PY_LEAF, BACKEND)
         self.assertEqual(len(hits), 1)

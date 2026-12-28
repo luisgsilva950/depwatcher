@@ -1,0 +1,115 @@
+name: Native coverage gate
+on:
+  pull_request:
+  push:
+    branches-ignore: [master]
+  workflow_call:
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    if: github.event.deleted != true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+      - uses: $/.github/actions/setup-uv
+        with:
+          # Exercise the supported tomli fallback on 3.10, not only stdlib tomllib.
+          python-version: ${{ matrix.os == 'ubuntu-latest' && '3.10' || '3.14' }}
+      - run: uv sync --locked
+      - name: Require native desktop, Zsh and isolated launchd session on macOS
+        if: runner.os == 'macOS'
+        run: |
+          test -x /bin/zsh
+          test "$(stat -f %Su /dev/console)" = "$(id -un)"
+          launchctl print "gui/$(id -u)" >/dev/null
+          echo 'DEPWATCH_TEST_MENUBAR=1' >> "$GITHUB_ENV"
+          echo 'DEPWATCH_TEST_LAUNCHD=1' >> "$GITHUB_ENV"
+      - name: Run native tests and measure branches
+        if: runner.os != 'macOS'
+        env:
+          COVERAGE_FILE: ${{ runner.temp }}/coverage-data.${{ matrix.os }}
+        run: uv run --locked coverage run -m unittest discover -v -s tests
+      - name: Require desktop, scheduler and shell tests without skips
+        if: runner.os == 'macOS'
+        env:
+          COVERAGE_FILE: ${{ runner.temp }}/coverage-data.${{ matrix.os }}
+        shell: bash
+        run: |
+          uv run --locked coverage run -m unittest discover -v -s tests 2>&1 | tee "$RUNNER_TEMP/tests.log"
+          if grep -q ' \.\.\. skipped ' "$RUNNER_TEMP/tests.log"; then
+            echo 'The macOS run must exercise every native test.' >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ github.sha }}-${{ matrix.os }}
+          path: ${{ runner.temp }}/coverage-data.${{ matrix.os }}
+          if-no-files-found: error
+          overwrite: ${{ github.run_attempt > 1 }}
+
+  report:
+    needs: measure
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: $/.github/actions/setup-uv
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-${{ github.sha }}-{ubuntu,macos,windows}-latest
+          merge-multiple: true
+          path: ${{ runner.temp }}/raw
+      - name: Combine all three required datasets from this run
+        run: |
+          uv sync --locked
+          uv run --locked python scripts/combine-native-coverage "$RUNNER_TEMP/raw"
+          uv run --locked coverage report -m
+          uv run --locked coverage json -o "$RUNNER_TEMP/coverage.json"
+          uv run --locked coverage xml -o "$RUNNER_TEMP/coverage.xml"
+          test -s "$RUNNER_TEMP/coverage.xml"
+          jq -er --arg sha "$GITHUB_SHA" '.totals |
+            "Combined coverage for `\($sha)`: \(.covered_lines)/\(.num_statements) statements, \(.covered_branches)/\(.num_branches) branch outcomes."
+          ' "$RUNNER_TEMP/coverage.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: combined
+        with:
+          name: combined-coverage-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/coverage.json
+            ${{ runner.temp }}/coverage.xml
+          if-no-files-found: error
+          overwrite: ${{ github.run_attempt > 1 }}
+      - name: Require no missing statements or branch outcomes (no rounding)
+        run: uv run --locked python scripts/coverage-gaps --require-complete HEAD "$RUNNER_TEMP/coverage.json"
+      - name: Upload combined PR coverage to Codecov
+        # Report real gaps even when the exact gate fails, never a partial platform run.
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.combined.outcome == 'success' }}
+        uses: $/.github/actions/codecov
+        env:
+          CODECOV_TOKEN: ${{ github.event.pull_request.head.repo.full_name == github.repository && secrets.CODECOV_TOKEN || '' }}
+        with:
+          file: ${{ runner.temp }}/coverage.xml
+          commit: ${{ github.event.pull_request.head.sha }}
+          pr: ${{ github.event.pull_request.number }}
+          branch: ${{ github.head_ref }}

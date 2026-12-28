@@ -1,0 +1,20 @@
+__metadata:
+  version: 8
+"root@workspace:.":
+  resolution: "root@workspace:."
+  dependencies:
+    client: "npm:^1.0.0"
+    client2: "npm:^1.0.0"
+"client@npm:^1.0.0":
+  version: 1.0.0
+  resolution: "client@npm:1.0.0::__archiveUrl=https%3A%2F%2Fregistry.npmjs.org%2Fclient%2F-%2Fclient-1.0.0.tgz"
+  dependencies:
+    helper: "npm:^2.0.0"
+"client2@npm:^1.0.0":
+  version: 1.0.0
+  resolution: "client2@npm:1.0.0::__archiveUrl=https%3A%2F%2Fregistry.npmjs.org%2Fclient2%2F-%2Fclient2-1.0.0.tgz"
+  dependencies:
+    helper: "npm:~2.0.0"
+"helper@npm:^2.0.0, helper@npm:~2.0.0":
+  version: 2.0.0
+  resolution: "helper@npm:2.0.0::__archiveUrl=https%3A%2F%2Fregistry.npmjs.org%2Fhelper%2F-%2Fhelper-2.0.0.tgz"

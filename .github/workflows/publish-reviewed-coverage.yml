@@ -22,20 +22,33 @@ jobs:
       pull-requests: read
     steps:
       # workflow_run uses the default branch's workflow and checkout, never the PR head.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - id: evidence
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/coverage-pr-artifact >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
-        with:
-          artifact-ids: ${{ steps.evidence.outputs.artifact }}
-          github-token: ${{ github.token }}
-          run-id: ${{ github.event.workflow_run.id }}
-          path: ${{ runner.temp }}/verified-coverage
-          merge-multiple: true
+      - name: Fetch the validator's exact XML artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.evidence.outputs.artifact }}
+        run: |
+          mkdir "$RUNNER_TEMP/verified-coverage"
+          cd "$RUNNER_TEMP/verified-coverage"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > report.zip
+          python3 -I - <<'PY'
+          import shutil
+          import zipfile
+
+          with zipfile.ZipFile('report.zip') as archive:
+              if archive.namelist() != ['coverage.xml'] or archive.getinfo('coverage.xml').file_size > 64 * 1024 * 1024:
+                  raise SystemExit('Expected one coverage.xml up to 64 MiB')
+              with archive.open('coverage.xml') as source, open('coverage.xml', 'xb') as dest:
+                  shutil.copyfileobj(source, dest)
+          PY
       - id: head
         env:
           GH_TOKEN: ${{ github.token }}
@@ -47,13 +60,11 @@ jobs:
           master=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)
           test "$master" = "$GITHUB_SHA"
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
-      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
+      - uses: $/.github/actions/codecov
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
         with:
-          files: ${{ runner.temp }}/verified-coverage/coverage.xml
-          disable_search: true
-          plugins: noop
-          fail_ci_if_error: true
-          override_commit: ${{ steps.evidence.outputs.sha }}
-          override_pr: ${{ steps.evidence.outputs.pr }}
-          override_branch: ${{ steps.head.outputs.branch }}
-          token: ${{ secrets.CODECOV_TOKEN }}
+          file: ${{ runner.temp }}/verified-coverage/coverage.xml
+          commit: ${{ steps.evidence.outputs.sha }}
+          pr: ${{ steps.evidence.outputs.pr }}
+          branch: ${{ steps.head.outputs.branch }}

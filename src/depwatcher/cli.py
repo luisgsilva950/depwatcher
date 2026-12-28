@@ -127,14 +127,14 @@ def _final_report(report):
         f'📊  Finding occurrences shown: {len(findings)} · known malware: {malware}'
         f' · other OSV advisories: {len(findings) - malware}'
     )
-    detected = report.get('filters', {}).get('malware', malware)
+    selection = report.get('filters')
+    detected = selection['malware'] if selection else malware
+    occurrence_count = selection['total'] if selection else len(findings)
     if detected:
-        print('🚨  Known malware detected. Review the affected packages and dependency paths.')
-    elif not coverage['complete']:
-        print('🧩  Coverage has gaps. Review the diagnostics above before trusting this scan.')
-    elif total:
+        print('🚨  Known malware detected.')
+    elif coverage['complete'] and occurrence_count:
         print('🛡️  No known malware detected in the checked packages.')
-    if selection := report.get('filters'):
+    if selection:
         print(
             f'🔎  Filters: showing {len(report["findings"])}/{selection["total"]} finding occurrences · malware before filtering: {selection["malware"]}'
         )
@@ -151,6 +151,21 @@ def _final_report(report):
             print(
                 'ℹ️  No advisories found in the checked packages. Unchecked dependencies remain unknown.'
             )
+    if not coverage['complete']:
+        if occurrence_count:
+            print('Next: Review findings, then skipped inputs and errors, and rescan.')
+        else:
+            print('Next: Check skipped inputs and errors, then rescan.')
+    elif detected:
+        print('Next: Review the affected packages and dependency paths.')
+    elif occurrence_count:
+        print('Next: Review the other OSV advisories.')
+    elif done:
+        print('Next: Scan again after dependency changes.')
+    else:
+        print('No safety verdict is available. Next: Check the inputs and rescan.')
+    if occurrence_count > len(findings):
+        print('Remove filters to review hidden findings and dependency paths.')
     for f in findings:
         icon = '🚨' if f['id'].startswith('MAL-') else '⚠️'
         print(
@@ -222,6 +237,9 @@ def _text(report, target):
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure') and stream.encoding != 'utf-8' and not stream.isatty():
+            stream.reconfigure(encoding='utf-8', errors=stream.errors)
     parser = _parser()
     args = parser.parse_args(argv)
     if args.command in ('schedule', 'menubar'):

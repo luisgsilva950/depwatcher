@@ -17,8 +17,12 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
     steps:
+      - name: Isolate Homebrew trust settings
+        run: echo "XDG_CONFIG_HOME=$RUNNER_TEMP/homebrew-config" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - name: Install and test the formula on Apple silicon
         run: |
@@ -29,6 +33,7 @@ jobs:
           fi
           brew tap luisgsilva950/depwatcher "$tap_url"
           formula=luisgsilva950/depwatcher/depwatcher
+          brew trust --formula "$formula"
           brew install "$formula"
           brew test "$formula"
           depwatcher schedule status --format json | jq -e '.enabled == false and .loaded == false'
@@ -40,18 +45,34 @@ jobs:
           brew audit "$formula"
 
   schedule-upgrade:
+    # Share one macOS slot per workflow run without hiding failures in other cases.
+    needs: install
+    if: ${{ !cancelled() }}
     runs-on: macos-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         schedule: [enabled, disabled]
+        old_version: ['0.5.1', '0.5.3']
+        migration: [before]
+        include:
+          - schedule: enabled
+            old_version: '0.5.1'
+            migration: after
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
     steps:
+      - name: Isolate Homebrew trust settings
+        run: echo "XDG_CONFIG_HOME=$RUNNER_TEMP/homebrew-config" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - run: scripts/check-homebrew-upgrade "${{ matrix.schedule }}"
+      - name: Verify schedules and pending alerts after keg cleanup
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: scripts/check-homebrew-upgrade "${{ matrix.schedule }}" "${{ matrix.old_version }}" "" "${{ matrix.migration }}"

@@ -38,7 +38,7 @@ def unmeasured(number):
     return seen
 
 
-def check_statuses(number, sha, ci_suite):
+def check_statuses(number, sha):
     route = f'{API}/commits/{sha}'
     checks = api(f'{route}/check-runs?filter=latest&per_page=100')
     require(checks['total_count'] == len(checks['check_runs']), 'Incomplete check runs')
@@ -46,11 +46,9 @@ def check_statuses(number, sha, ci_suite):
     for c in checks['check_runs']:
         patch = c['app']['slug'] == 'codecov' and c['name'].lower() == 'codecov/patch'
         coverage |= patch
-        skipped_release = (c['app']['slug'] == 'github-actions' and c['check_suite']['id'] == ci_suite
-                           and c['name'] == 'Publish GitHub Release' and c['conclusion'] == 'skipped')
         no_patch = patch and c['conclusion'] in ('neutral', 'skipped') and unmeasured(number)
         require(c['head_sha'] == sha and c['status'] == 'completed'
-                and (c['conclusion'] == 'success' or skipped_release or no_patch),
+                and (c['conclusion'] == 'success' or no_patch),
                 f"Unsuccessful check: {c['name']}")
     combined = api(f'{route}/status?per_page=100')
     require(combined['sha'] == sha and len(combined['statuses']) == combined['total_count'],
@@ -85,15 +83,14 @@ def main(argv=None):
         default, current_base, title = identity
         require(current_base == base, 'Accepted base changed; revalidate integration')
         require(title.isprintable() and title == title.strip(), 'Malformed squash title')
-        checker = Path(__file__).with_name('check-commits')
-        result = subprocess.run([checker, '--file', '/dev/stdin'], input=title, text=True, capture_output=True)
-        require(result.returncode == 0, 'PR title must be a Conventional Commit squash subject')
+        checker = runpy.run_path(str(Path(__file__).with_name('check-commits')))
+        require(checker['valid_subject'](title), 'PR title must be a Conventional Commit squash subject')
         commit = api(f'{API}/commits/{sha}')
         require(commit['sha'] == sha and commit['commit']['verification']['verified'] is True,
                 'GitHub has not verified the reviewed commit signature')
-        suites = {file: mission['check_workflow'](file, jobs, branch, number, sha, base, default)['check_suite_id']
-                  for file, jobs in mission['WORKFLOWS'].items()}
-        check_statuses(number, sha, suites['ci.yml'])
+        for file, jobs in mission['WORKFLOWS'].items():
+            mission['check_workflow'](file, jobs, branch, number, sha, base, default)
+        check_statuses(number, sha)
         require(mission['check_pr'](None, number, branch, sha) == identity, 'PR changed during checks')
         print(f'Verified {mission["REPO"]}#{number} at {sha}; not merged. Squash subject: {title}')
         return 0

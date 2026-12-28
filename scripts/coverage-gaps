@@ -27,15 +27,53 @@ def inventory(report, expected):
     return gaps
 
 
-if __name__ == '__main__':
+def validate_counts(report):
+    total = report['totals']
+    for kind, outcome in [('statements', 'lines'), ('branches', 'branches')]:
+        denominator = f'num_{kind}'
+        covered = f'covered_{outcome}'
+        missing = f'missing_{outcome}'
+        if type(total[denominator]) is not int or total[denominator] <= 0:
+            raise ValueError(f'{denominator} must be positive')
+        remaining = total[denominator]
+        for item in report['files'].values():
+            counts = item['summary']
+            for key in (denominator, covered, missing):
+                if type(counts[key]) is not int or counts[key] < 0:
+                    raise ValueError(f'invalid {key}')
+            if counts[covered] + counts[missing] != counts[denominator]:
+                raise ValueError(f'inconsistent {kind} counts')
+            remaining -= counts[denominator]
+        if remaining:
+            raise ValueError(f'{denominator} disagrees with file inventory')
+        if type(total[covered]) is not int or type(total[missing]) is not int or (
+            total[covered] + total[missing] != total[denominator]
+        ):
+            raise ValueError(f'inconsistent total {kind} counts')
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('revision', help='tested checkout revision, not a claim of artifact provenance')
     parser.add_argument('report', type=Path)
-    args = parser.parse_args()
+    parser.add_argument(
+        '--require-complete',
+        action='store_true',
+        help='fail unless both statements and branch outcomes are measured and fully covered',
+    )
+    args = parser.parse_args(argv)
     try:
         sha = subprocess.check_output(['git', 'rev-parse', '--verify', '--end-of-options', args.revision + '^{commit}'], text=True).strip()
         names = subprocess.check_output(['git', 'ls-tree', '-rz', '--name-only', sha, '--', 'src/depwatcher']).decode().split('\0')
-        gaps = inventory(json.loads(args.report.read_bytes()), {n for n in names if n.endswith('.py')})
-    except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as exc:
+        report = json.loads(args.report.read_bytes())
+        gaps = inventory(report, {n for n in names if n.endswith('.py')})
+        if args.require_complete:
+            validate_counts(report)
+    except (KeyError, TypeError, OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f'Invalid coverage inventory: {exc}\n')
     print(json.dumps({'revision': sha, 'gaps': gaps}, sort_keys=True, indent=2))
+    return 1 if args.require_complete and gaps else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

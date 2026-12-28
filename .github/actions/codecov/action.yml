@@ -1,0 +1,43 @@
+name: Upload coverage to Codecov
+description: Upload only the selected report using the pinned Linux x86-64 CLI
+inputs:
+  file:
+    description: Coverage XML report
+    required: true
+  commit:
+    description: Commit SHA to report instead of the event head
+  pr:
+    description: Pull request number to report instead of the event PR
+  branch:
+    description: Branch to report instead of the event head branch
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        REPORT: ${{ inputs.file }}
+        COMMIT: ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
+        PR_NUMBER: ${{ inputs.pr || github.event.pull_request.number }}
+        BRANCH: ${{ inputs.branch || github.head_ref || github.ref_name }}
+        FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+      run: |
+        set -euo pipefail
+        test -s "$REPORT"
+        cli=$(mktemp "$RUNNER_TEMP/codecov.XXXXXXXX")
+        curl --fail --silent --show-error --location --proto '=https' \
+          https://cli.codecov.io/v11.4.0/linux/codecov -o "$cli"
+        echo "d52b21992a19872bc3fb3f2561eb90957a79fe33580e8467b53a48838e5c87e1  $cli" | sha256sum --check
+        chmod +x "$cli"
+
+        # Codecov requires a colon-prefixed namespace for tokenless fork uploads.
+        if [[ "$FORK" == true ]]; then
+          unset CODECOV_TOKEN
+          BRANCH="pr$PR_NUMBER:$BRANCH"
+        fi
+        args=()
+        if [[ -n "$PR_NUMBER" ]]; then
+          args+=(--pr "$PR_NUMBER")
+        fi
+        "$cli" upload-process --git-service github --fail-on-error \
+          --plugin noop --disable-search --file "$REPORT" \
+          --sha "$COMMIT" --branch "$BRANCH" "${args[@]}"

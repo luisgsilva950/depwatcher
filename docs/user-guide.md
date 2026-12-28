@@ -8,19 +8,55 @@ This guide describes the source on `master`. For a packaged installation, run `d
 
 For a `depwatcher` command on your `PATH`, run `uv tool install .` (or `pipx install .`) from the [checkout](../README.md#quick-start). If needed, run `uv tool update-shell` and open a new terminal. PyPI publication is tracked in [#6](https://github.com/luisgsilva950/depwatcher/issues/6).
 
+### Platforms
+
+| Platform | Command-line checks | Desktop and scheduling |
+|---|---|---|
+| Linux | Ubuntu tests the scanner and installs both the wheel and source distribution. | Not available. |
+| macOS | Native tests exercise the scanner. The Homebrew tap targets Apple silicon and Python 3.14. | Menu bar, overview, news and per-user LaunchAgent. |
+| Windows | The `Verify installed wheel (Windows)` job exercises the wheel on `windows-latest`, Python 3.14 and PowerShell 7. Check the job for the version you use; a Linux or WSL run is not evidence of Windows support. | No menu bar or Task Scheduler integration. `menubar` and `schedule` report that macOS is required. |
+
+### Windows PowerShell
+
+To try the checkout without WSL, install [uv](https://docs.astral.sh/uv/) for your user, then run in PowerShell 7:
+
+```powershell
+git clone https://github.com/luisgsilva950/depwatcher.git
+Set-Location depwatcher
+uv tool install --python 3.14 .
+depwatcher --version
+depwatcher ecosystems
+depwatcher scan --tree '.\tests\fixtures\monorepo\frontend\package-lock.json'
+$LASTEXITCODE
+```
+
+If the command is not on `PATH`, run `uv tool update-shell` and reopen PowerShell. Quote paths with spaces, for example `depwatcher scan 'C:\Projects\Café app' --format json > report.json 2> scan.log`. Use PowerShell 7.4 or newer to preserve native redirected bytes. JSON and progress are UTF-8; read `$LASTEXITCODE` immediately after the scan.
+
+`depwatcher alerts` uses `%USERPROFILE%\.local\state\depwatch\alerts\pending.sqlite3` by default. Setting `XDG_STATE_HOME` replaces `%USERPROFILE%\.local\state` for that process. The default has not moved; old alerts need no migration. Use the same state directory to list and acknowledge them.
+
 ### Homebrew on Apple silicon
 
-This repository also serves as the Homebrew tap. Register it once, then install the formula:
+This repository also serves as the Homebrew tap. Use an up-to-date Homebrew. Review the [formula](../Formula/depwatcher.rb) before granting it permission to run. There is no need to trust the whole tap:
 
 ```sh
 brew tap luisgsilva950/depwatcher https://github.com/luisgsilva950/depwatcher.git
+brew trust --formula luisgsilva950/depwatcher/depwatcher
 brew install luisgsilva950/depwatcher/depwatcher
 depwatcher --version
 ```
 
-The formula installs the release wheel and its pinned dependencies in a private Python environment. Recurring scans start disabled. The tap tests the scanner and menu-bar startup on macOS 26 (Apple silicon).
+The formula installs a release wheel and pinned dependencies in a private Python environment. Recurring scans start disabled. `brew info luisgsilva950/depwatcher/depwatcher` shows the version currently in the tap. A GitHub Release can be newer until its formula passes review.
 
-To upgrade, run `brew update`, then `brew upgrade depwatcher`. If you enabled a schedule with the **0.5.1 Homebrew formula**, run `brew depwatcher-migrate-schedule` once after `brew update`, ideally before upgrading. Run it as the user who owns the schedule. If Homebrew asks you to trust the command, use `brew trust --command luisgsilva950/depwatcher/depwatcher-migrate-schedule`. It updates the saved executable path and reloads the agent if it was loaded. You can also use it after cleanup to repair a stale 0.5.1 path. If a scan is running, retry when it finishes.
+To upgrade, run `brew update`, then `brew upgrade luisgsilva950/depwatcher/depwatcher`. Confirm `depwatcher --version` and `depwatcher schedule status`. If Homebrew has not yet trusted this formula, review it and run the `brew trust --formula` command above first.
+
+**Schedules enabled with the 0.5.1 formula:** after `brew update`, preferably before the upgrade, review the [migration command](../cmd/brew-depwatcher-migrate-schedule), then run as the user who owns the schedule:
+
+```sh
+brew trust --command luisgsilva950/depwatcher/depwatcher-migrate-schedule
+brew depwatcher-migrate-schedule
+```
+
+This updates the saved executable path and reloads the agent only if it was loaded. It can also repair a stale 0.5.1 path after cleanup. If a scan is running, retry when it finishes.
 
 Schedules enabled with the 0.5.2 formula or later use Homebrew’s stable `opt` path. They can stay enabled across upgrades and cleanup. To uninstall, run `depwatcher schedule disable` before `brew uninstall depwatcher`, then `brew untap luisgsilva950/depwatcher`. Disabling the schedule preserves settings, alerts and history.
 
@@ -40,6 +76,8 @@ cd depwatcher
 uv run --locked depwatcher scan --tree tests/fixtures/monorepo/frontend/package-lock.json
 ```
 
+The **Next:** line in today's text report suggests what to check first. The terminal captures below are from **v0.4.0**, before the command was renamed to `depwatcher`.
+
 <img src="images/v0.4.0/scan-complete.png" width="800" alt="Terminal scan: demo-leaf appears under demo-left and demo-right. All three OSV lookups completed and the command returned 0.">
 
 The screenshot uses the same lockfile, with progress redirected to `scan.log`. There are **four occurrences but only three lookups**: both parents use `demo-leaf@2.0.0`. OSV returned no advisories in this run; future results can change.
@@ -57,7 +95,9 @@ depwatcher scan --format json > report.json 2> scan.log
 
 `malware` selects OSV IDs starting with `MAL-`; `vulnerability` selects other advisories, even those without a CVE. Severity is an **exact** level: `none`, `low`, `medium`, `high`, `critical` or `unknown`. Repeated levels match any listed level; combining a type and a severity requires both. A severity filter fetches advisory details and uses `unknown` when no usable rating exists.
 
-**Filters change what you see, not the exit code or malware alerts.** The same advisory in two package installations counts as two finding occurrences. A filtered report includes `filters.total` and `filters.malware` so you can see the counts before filtering.
+When OSV lists affected versions explicitly, a rating for `1.0.0` does not override the rating for `2.0.0`. DepWatcher does not try to interpret version ranges for severity. If applicable ratings disagree, it uses an advisory-wide rating or `unknown`.
+
+**Hiding a finding does not clear it.** Two installations affected by the same advisory count as two occurrences. `filters.total` and `filters.malware` show counts before filtering. A severity lookup failure makes coverage incomplete (exit `2`); any known malware still creates an alert.
 
 ### Exit codes and CI
 
@@ -89,6 +129,7 @@ This run returned `0` because coverage was complete and none of the four advisor
 | Python `requirements.txt` and variants | A wheel-only resolution against public PyPI for DepWatcher's Python and platform, including local `-r` includes and `-c` constraints. | Not an inventory of the installed environment. No source builds. If resolution fails, known active public pins can still be checked. |
 | Pipenv `Pipfile.lock` spec 6 | Exact public PyPI pins in default, develop and custom groups, including transitive pins. Markers are evaluated for the scanner environment. | The lockfile records neither roots nor dependency edges. Each group entry is a separate occurrence. Private, local and ambiguous active pins make the scan incomplete. |
 | pnpm `pnpm-lock.yaml` format 9.0 | Workspace importers and transitive snapshots, including peer-qualified versions. | Only a matching public npm tarball URL verifies origin. Integrity-only entries, private tarballs, patches and unresolved links make coverage incomplete. |
+| Yarn `yarn.lock` Classic v1 and modern metadata 4–8 | Dependencies reachable from the project and workspaces, including aliases and transitive npm packages. | A matching public tarball URL is required. A version, checksum or `npm:` locator alone does not identify the registry. |
 | uv `uv.lock` v1 (revisions 0–5) | Workspace roots, locked groups and extras, and transitive public PyPI pins for the scanner environment. | Requires a locked workspace root. Private, direct and ambiguous dependencies make coverage incomplete. |
 | Poetry `poetry.lock` formats 2.0 and 2.1 | Public PyPI pins and transitive dependencies for the scanner environment, across locked groups and extras. Format 2.1 preserves per-group occurrences and markers. | Format 2.0 lacks per-group resolution data. Without a sibling `pyproject.toml`, project roots are unknown. Private, direct and ambiguous active dependencies make coverage incomplete. |
 | Bundler `Gemfile.lock` (Bundler 1, 2 and 4 text format) | Public RubyGems specs and locked dependency edges across listed platforms. | Git, path, private or ambiguous sources and unsupported entries make coverage incomplete. No Ruby code is evaluated. |
@@ -99,6 +140,11 @@ This run returned `0` because coverage was complete and none of the four advisor
 **Coursier inventory:** Pass `coursier-report.json` directly or scan a directory containing it. Use [Coursier's JSON report format 0.1.0](https://github.com/coursier/coursier/blob/v2.1.27/doc/docs/json-report.md) with `--json-report-add-urls` so each artifact records its effective fetch URL after mirroring. DepWatcher requires the literal HTTPS artifact path under `repo1.maven.org/maven2` or `repo.maven.apache.org/maven2`. A private mirror, absent URL, unsupported version or unresolved direct dependency makes coverage incomplete. The scanner does not read the reported cache files, fetch artifacts, or run Maven or Coursier.
 
 A directory scan skips locations such as `.git`, virtual environments and `node_modules`. A missing compatible public wheel is reported under `coverage.not_found`; that alone does not make coverage incomplete. Unknown active sources, resolver failures and failed OSV requests can.
+
+**Yarn example:** run `depwatcher scan --tree tests/fixtures/yarn/public/yarn.lock` or pass its directory. The two paths to `helper@2.0.0` share one OSV lookup. DepWatcher never runs Yarn, installs dependencies or executes package scripts.
+
+- Classic reads a sibling `package.json` and supports literal workspace paths and whole-segment `*` patterns such as `packages/*`. Local links use an exact workspace version, `*` or `workspace:*`. Without the manifest, verified entries can still be checked, but paths are unknown and coverage is incomplete. A `resolved` HTTPS tarball must match the exact name and version on `registry.npmjs.org` or `registry.yarnpkg.com`.
+- Modern reads workspace roots from the lockfile. It needs a matching public npm HTTPS tarball in the locator's `::__archiveUrl=` parameter or a matching direct HTTPS locator. Many ordinary `npm:` entries omit this evidence. Private registries, ambiguous links, patches, portals, file and Git sources are not queried. Unsupported active entries mean exit `2`, not a clean result.
 
 Use `depwatcher scan --tree path/to/pnpm-lock.yaml` or scan its directory. DepWatcher reads the lockfile without invoking pnpm.
 
@@ -127,18 +173,20 @@ Run `depwatcher menubar --background` in a logged-in macOS session to open the *
 
 For a foreground session (for example, to see diagnostics), use `depwatcher menubar` without the flag.
 
-<img src="images/v0.4.0/menubar-history.png" width="360" alt="DepWatcher shield with badge 2 above the open menu. The latest scan found malware; the chart distinguishes clean, incomplete, and failed runs.">
+<img src="images/menubar-summary.png" width="360" alt="DepWatcher menu showing two detections, Review alerts, Scan now and a chart distinguishing clean, incomplete and failed runs.">
 
-This menu uses **demo history**. The `2` beside the shield is the pending malware count, not the number of runs. A bar marked `^` is a lower bound; `×` means the run failed without a result.
+This menu uses **demo history**. The `2` in **Review alerts…** counts pending detections across all targets, not runs. A `+` means at least that many. In the chart, `⌃` marks an incomplete run; `×` means the run failed without a result.
 
-On first use, select **Choose a project…**, pick a folder or manifest, and save. **Run scan now** starts one scan. Recurring scans stay off until you enable them in **Settings…**. Expand **Advanced** only if you need filters or dependency trees.
+On first use, select **Choose project…**, pick a folder or manifest, and save. **Scan now** starts one scan. Recurring scans stay off until enabled in **Settings…** (⌘,). Expand **Advanced** only for filters or dependency trees. Use ⌘Q in the menu to quit.
+
+<details>
+<summary>Earlier interface (v0.4.0): settings, history and launch recording</summary>
 
 <img src="images/v0.4.0/menubar-settings.png" width="448" alt="DepWatcher Settings with a project picker, scan interval, recurring scans control and collapsed Advanced options">
 
-<details>
-<summary>Watch a terminal scan and the menu bar launch</summary>
+<img src="images/v0.4.0/menubar-history.png" width="360" alt="Earlier menu and run history under the Depwatch name">
 
-![Terminal recording: a dependency scan finishes and depwatcher menubar starts](images/v0.4.0/terminal-menubar.gif)
+![Terminal recording: a scan finishes and the v0.4.0 menu bar starts](images/v0.4.0/terminal-menubar.gif)
 
 </details>
 
@@ -161,11 +209,11 @@ available. This restriction does not change foreground `depwatcher scan` discove
 
 ### Expand the scan overview
 
-Choose **Expand scan overview…** in the shield menu to open a resizable window. The header shows the latest verdict. The chart shows up to 50 scheduled runs for the configured target, oldest first. Scroll below it for the schedule interval, agent status, targets with pending alerts, and individual runs in reverse chronological order.
+Choose **Overview…** in the shield menu. The header separates the most recent result and timestamp from outstanding alerts. **Latest across targets** means the result is not specific to the current project. The chart appears after the first recorded run for this target and shows up to 50 runs, oldest first. Scroll for schedule status, affected targets and the newest runs first.
 
 <img src="images/overview/overview-history.png" width="680" alt="Expanded DepWatcher window showing sample-project, a five-run malware chart, an hourly schedule and pending alerts.">
 
-**Refresh** rereads local status. You can leave this window open while using the menu, or close and reopen it. Alerts stay pending until you review them.
+**Refresh** (⌘R) rereads local status without starting a scan. Closing this window does not clear alerts or stop the schedule.
 
 <details>
 <summary>Overview before choosing a project</summary>
@@ -182,18 +230,20 @@ Open **History → Run details · oldest first** for timestamps and counts. In t
 
 The [History submenu](images/v0.4.0/menubar-history-options.png) also opens the latest report and changes the chart range.
 
-The menu chart shows the last 10, 25 or 50 scheduled runs for the selected target, including **Run scan now**. Bars count malware occurrences *before* filtering. An incomplete run shows only what was found; a failed run without a report is not a zero. One-off `depwatcher scan` commands can raise alerts but do not enter the chart.
+The menu chart shows the last 10, 25 or 50 scheduled runs for the selected target, including **Scan now**. Bars count malware occurrences *before* filtering. An incomplete run shows only what was found; a failed run without a report is not a zero. One-off `depwatcher scan` commands can raise alerts but do not enter the chart.
 
 Scheduling uses a per-user LaunchAgent, not cron. Intervals range from `1m` to `365d`. Closing the menu does not stop the schedule. It does not wake a sleeping Mac, overlap scans or queue missed intervals. `latest.json` (last valid report) and `latest.log` (latest attempt) live in `~/Library/Application Support/depwatch/schedule/`. Disable the schedule before uninstalling.
 
 ### Malware alerts
 
-Any scan that finds known malware records a local alert, including incomplete scans. Click **Review pending alerts…** to see the affected targets. **Close** keeps the alerts; **Mark reviewed** acknowledges only the alerts you saw. Neither a clean scan nor opening the menu clears them. From the terminal:
+Any scan that finds known malware records a local alert, including incomplete scans. Click **Review alerts…** to see affected targets. **Close** keeps the alerts; **Mark reviewed** acknowledges only the alerts you saw. Neither a clean scan nor opening the menu clears them. From the terminal:
 
 ```sh
 depwatcher alerts          # Review pending detections by target
 depwatcher alerts --ack    # Acknowledge the displayed alerts; keep reports and history
 ```
+
+`--ack` flushes the displayed notices before clearing them. If writing or flushing those notices fails, the command reports an error and leaves them pending. A newer alert for the same target is never cleared by an earlier review.
 
 To see pending alerts when opening a terminal tab, add this to your interactive Bash or Zsh startup file. It reads local alerts without scanning or contacting OSV:
 

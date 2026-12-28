@@ -7,6 +7,28 @@ from depwatcher import osv
 from depwatcher.model import Coord
 
 
+class VersionSeverityTests(unittest.TestCase):
+    def test_explicit_versions_and_conservative_ranges(self):
+        package = {'ecosystem': 'npm', 'name': 'demo-leaf'}
+        low = {'package': package, 'versions': ['1.0.0'], 'database_specific': {'severity': 'LOW'}}
+        high = {
+            'package': package,
+            'versions': ['2.0.0'],
+            'database_specific': {'severity': 'HIGH'},
+        }
+        detail = {'affected': [low, high]}
+        self.assertEqual(osv.severity(detail, 'npm', 'demo-leaf', '1.0.0'), 'low')
+        self.assertEqual(osv.severity(detail, 'npm', 'demo-leaf', '2.0.0'), 'high')
+        self.assertEqual(osv.severity(detail, 'npm', 'demo-leaf', '3.0.0'), 'unknown')
+        low['ranges'] = []
+        self.assertEqual(osv.severity(detail, 'npm', 'demo-leaf', '2.0.0'), 'high')
+        low['ranges'] = [{'type': 'SEMVER', 'events': [{'introduced': '0'}]}]
+        self.assertEqual(osv.severity(detail, 'npm', 'demo-leaf', '2.0.0'), 'unknown')
+        low['versions'] = '1.0.0'
+        with self.assertRaises(ValueError):
+            osv.severity(detail, 'npm', 'demo-leaf', '2.0.0')
+
+
 class ProviderTests(unittest.TestCase):
     a = Coord('npm', 'a', '1.0.0')
     b = Coord('npm', 'b', '1.0.0')

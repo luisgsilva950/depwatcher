@@ -3,15 +3,26 @@
 set -euo pipefail
 [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == macOS ]]
 mode=${1:?expected enabled or disabled}
+old_version=${2:?expected 0.5.1 or 0.5.3}
+expected_version=${3:-$(sed -nE 's|.*releases/download/v([0-9]+\.[0-9]+\.[0-9]+)/depwatcher-.*|\1|p' Formula/depwatcher.rb)}
+migration=${4:-before}
+[[ $expected_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 [[ $mode == enabled || $mode == disabled ]]
+[[ $old_version == 0.5.1 || $old_version == 0.5.3 ]]
+[[ $migration == before || ( $migration == after && $old_version == 0.5.1 && $mode == enabled ) ]]
 tap=luisgsilva950/depwatcher
 formula=$tap/depwatcher
 brew tap "$tap" "file://$GITHUB_WORKSPACE"
+brew trust --formula "$formula"
 recipe="$(brew --repository "$tap")/Formula/depwatcher.rb"
-# The v0.5.2 source tag contains the first public formula (v0.5.1).
-git show v0.5.2:Formula/depwatcher.rb > "$recipe"
+# Tags contain the preceding published formula; the current base contains 0.5.3.
+if [[ $old_version == 0.5.1 ]]; then
+  git show v0.5.2:Formula/depwatcher.rb > "$recipe"
+else
+  git show 1c403a446bb427ffe2a3279760babf0b9afe81af:Formula/depwatcher.rb > "$recipe"
+fi
 brew install "$formula"
-test "$(depwatcher --version)" = "depwatcher 0.5.1"
+test "$(depwatcher --version)" = "depwatcher $old_version"
 opt="$(brew --prefix "$formula")"
 old_keg=$(cd "$opt" && pwd -P)
 test "$(stat -f %Su /dev/console)" = "$(id -un)"
@@ -32,14 +43,21 @@ fi
 depwatcher schedule status --format json > "$RUNNER_TEMP/before.json"
 # Migrate the legacy plist using the new tap command before the old keg is removed.
 brew trust --command "$tap/depwatcher-migrate-schedule"
-brew depwatcher-migrate-schedule
-brew depwatcher-migrate-schedule
+if [[ $old_version == 0.5.1 && $migration == before ]]; then
+  brew depwatcher-migrate-schedule
+  brew depwatcher-migrate-schedule
+fi
 cp Formula/depwatcher.rb "$recipe"
 brew upgrade "$formula"
 brew cleanup "$formula"
 test ! -e "$old_keg"
+if [[ $migration == after ]]; then
+  test "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$plist")" = "$old_keg/libexec/bin/depwatcher"
+  brew depwatcher-migrate-schedule
+  brew depwatcher-migrate-schedule
+fi
 depwatcher --version
-test "$(depwatcher --version)" != "depwatcher 0.5.1"
+test "$(depwatcher --version)" = "depwatcher $expected_version"
 depwatcher alerts > "$RUNNER_TEMP/alerts.after"
 cmp "$RUNNER_TEMP/alerts.before" "$RUNNER_TEMP/alerts.after"
 depwatcher schedule status --format json > "$RUNNER_TEMP/after.json"

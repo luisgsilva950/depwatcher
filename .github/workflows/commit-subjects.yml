@@ -8,7 +8,7 @@ jobs:
     if: github.event.deleted != true
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -25,6 +25,10 @@ jobs:
             base=$BEFORE
           else
             base="refs/remotes/origin/$DEFAULT_BRANCH"
+          fi
+          if [ -z "$base" ]; then
+            echo "Missing commit range base" >&2
+            exit 1
           fi
           if [ "$base" = "0000000000000000000000000000000000000000" ]; then
             scripts/check-commits HEAD

@@ -13,3 +13,4 @@ gui-smoke:
 	@test "$$(uname -s)" = Darwin && test "$$(stat -f %Su /dev/console)" = "$$(id -un)" || { echo 'Run from a logged-in macOS desktop session.' >&2; exit 1; }
 	DEPWATCH_TEST_MENUBAR=1 uv run --locked python -m unittest discover -v -s tests -p 'test_menubar.py'
 	DEPWATCH_TEST_MENUBAR=1 uv run --locked python -m unittest discover -v -s tests -p 'test_menu_settings.py'
+	DEPWATCH_TEST_MENUBAR=1 uv run --locked python -m unittest discover -v -s tests -p 'test_overview.py'

@@ -42,23 +42,21 @@ class MalwareHistoryChart(A.NSView):
     @objc.python_method
     def show(self, runs):
         self.runs = runs
+        self.setHidden_(not runs)
         title = f'Malware per run for this target · {len(runs)} recorded · oldest first'
         self.setAccessibilityElement_(True)
         self.setAccessibilityRole_(A.NSAccessibilityImageRole)
         self.setAccessibilityLabel_(title + '. See Run details for individual results.')
-        self.setNeedsDisplay_(True)
+        self.setNeedsDisplay_(bool(runs))
 
     def drawRect_(self, rect):
         runs = self.runs
         ink = A.NSColor.labelColor()
-        muted = A.NSColor.secondaryLabelColor()
+        muted = ink.colorWithAlphaComponent_(0.82)
         _text('Malware per run · this target', 16, 84, 13, ink)
-        if not runs:
-            _text('No scheduled scans recorded for this target.', 16, 44, 12, muted)
-            return
         width = self.bounds().size.width
         _text(f'{len(runs)} shown · oldest first', width - 147, 85, 11, muted)
-        ceiling = max((r['malware'] or 0 for r in runs), default=0) or 1
+        ceiling = max(r['malware'] or 0 for r in runs) or 1
         _text(str(ceiling), 16, 65, 10, muted)
         _text('0', 16, 19, 10, muted)
         left = max(38, 20 + len(str(ceiling)) * 7)

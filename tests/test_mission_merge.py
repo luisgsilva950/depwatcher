@@ -65,11 +65,17 @@ class MergeFixture(unittest.TestCase):
             99: [
                 'build',
                 'Verify (ubuntu-latest)',
-                'Publish GitHub Release',
+                'Verify installed wheel (Windows)',
             ],
             100: ['Conventional commit subjects'],
+            101: [
+                'measure (ubuntu-latest)',
+                'measure (macos-latest)',
+                'measure (windows-latest)',
+                'report',
+            ],
         }
-        self.conclusions = {'Publish GitHub Release': 'skipped'}
+        self.conclusions = {}
         self.merges = []
         self.confirmed = True
         self.changed_head = False
@@ -96,13 +102,16 @@ class MergeFixture(unittest.TestCase):
                 'merge_commit_sha': MERGED,
             }
         else:
-            for file, run in [('ci.yml', 99), ('commit-subjects.yml', 100)]:
+            for file, run in [
+                ('ci.yml', 99),
+                ('commit-subjects.yml', 100),
+                ('native-gate.yml', 101),
+            ]:
                 branch = self.pr['headRefName'].replace('/', '%2F')
                 query = f'event=pull_request&branch={branch}&per_page=1'
                 if endpoint == f'{API}/actions/workflows/{file}/runs?{query}':
                     info = {
                         'id': run,
-                        'check_suite_id': run,
                         'path': f'.github/workflows/{file}',
                         **self.run_info,
                     }
@@ -197,15 +206,17 @@ class MissionMergeTests(MergeFixture):
         self.assertEqual(self.merges, [])
 
     def test_missing_skipped_and_failed_required_jobs_block_a_green_run(self):
-        for name in ('build', 'Verify (ubuntu-latest)', 'Conventional commit subjects'):
+        for name in [job for jobs in self.jobs.values() for job in jobs]:
             for result in ('skipped', 'failure'):
                 with (
                     self.subTest(name=name, result=result),
                     patch.dict(self.conclusions, {name: result}),
                 ):
                     self.assertNotEqual(self.gate(*ARGS, '--merge'), 0)
-        self.jobs[99].remove('build')
-        self.assertNotEqual(self.gate(*ARGS, '--merge'), 0)
+        for run, jobs in list(self.jobs.items()):
+            for altered in (jobs[:-1], [*jobs, jobs[0]], [*jobs, 'Publish GitHub Release']):
+                with self.subTest(jobs=altered), patch.dict(self.jobs, {run: altered}):
+                    self.assertNotEqual(self.gate(*ARGS, '--merge'), 0)
         self.assertEqual(self.merges, [])
 
     def test_head_changed_during_checks(self):
@@ -263,10 +274,9 @@ class ShipMergeTests(MergeFixture):
         self.check = dict(
             head_sha=HEAD,
             app={'slug': 'github-actions'},
-            name='Publish GitHub Release',
-            check_suite={'id': 99},
+            name='build',
             status='completed',
-            conclusion='skipped',
+            conclusion='success',
         )
 
     def reply(self, argv):
@@ -309,8 +319,20 @@ class ShipMergeTests(MergeFixture):
         self.changed_head = True
         self.assertNotEqual(self.gate(), 0)
 
-    def test_other_skipped_check_even_with_release_name_blocks(self):
-        self.check['check_suite']['id'] = 101
+    def test_skipped_release_check_blocks_even_in_ci_suite(self):
+        self.check.update(
+            name='Publish GitHub Release', check_suite={'id': 99}, conclusion='skipped'
+        )
+        self.assertNotEqual(self.gate(), 0)
+
+    def test_native_gate_requires_exact_successful_jobs_for_accepted_base(self):
+        jobs = self.jobs[101]
+        for altered in (jobs[:-1], [*jobs, 'report'], [*jobs, 'extra']):
+            with self.subTest(jobs=altered), patch.dict(self.jobs, {101: altered}):
+                self.assertNotEqual(self.gate(), 0)
+        with patch.dict(self.conclusions, report='skipped'):
+            self.assertNotEqual(self.gate(), 0)
+        self.run_info['pull_requests'][0]['base']['sha'] = MERGED
         self.assertNotEqual(self.gate(), 0)
 
     def test_patch_applicability_uses_both_paths_and_coverage_scope(self):

@@ -1,0 +1,120 @@
+name: Prepare Homebrew promotion
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag (vX.Y.Z)
+        required: true
+        type: string
+      tag_sha:
+        description: Release tag commit SHA
+        required: true
+        type: string
+      sums_sha256:
+        description: SHA256SUMS SHA256
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  prepare:
+    needs: upgrade
+    if: github.ref == 'refs/heads/master' && github.ref_protected && github.repository == 'luisgsilva950/depwatcher'
+    environment: homebrew-promotion
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      TAG: ${{ inputs.tag }}
+      TAG_SHA: ${{ inputs.tag_sha }}
+      SUMS_SHA256: ${{ inputs.sums_sha256 }}
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - name: Isolate Homebrew trust settings
+        run: echo "XDG_CONFIG_HOME=$RUNNER_TEMP/homebrew-config" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: $/.github/actions/setup-uv
+      - name: Verify release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/verified-release "$TAG" "$TAG_SHA" "$SUMS_SHA256" release
+      - name: Prepare formula
+        run: |
+          python3 scripts/homebrew-promote release Formula/depwatcher.rb
+          git diff -- Formula/depwatcher.rb > "$RUNNER_TEMP/homebrew.patch"
+      - name: Install candidate and run checks
+        run: |
+          test "$(uname -m)" = arm64
+          brew tap luisgsilva950/depwatcher "file://$GITHUB_WORKSPACE"
+          cp Formula/depwatcher.rb "$(brew --repository luisgsilva950/depwatcher)/Formula/depwatcher.rb"
+          brew trust --formula luisgsilva950/depwatcher/depwatcher
+          brew install luisgsilva950/depwatcher/depwatcher
+          cd "$RUNNER_TEMP"
+          test "$(depwatcher --version)" = "depwatcher ${TAG#v}"
+          depwatcher ecosystems
+          depwatcher schedule status --format json | jq -e '.enabled == false and .loaded == false'
+          brew test luisgsilva950/depwatcher/depwatcher
+          brew audit luisgsilva950/depwatcher/depwatcher
+      - name: Prepare maintainer instructions
+        run: |
+          cat > "$RUNNER_TEMP/INSTRUCTIONS.txt" <<'EOF'
+          Require every job in this workflow run to pass. Review the patch and release
+          provenance. On a clean, current master checkout,
+          run git apply --check homebrew.patch, then git apply homebrew.patch. Create a
+          normal reviewed pull request using your own credentials. Do not apply if the
+          base has changed or the patch is empty; reconcile any existing promotion first.
+          EOF
+          test -s "$RUNNER_TEMP/homebrew.patch"
+          test -s "$RUNNER_TEMP/INSTRUCTIONS.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          if-no-files-found: error
+          name: homebrew-promotion-${{ inputs.tag }}
+          path: |
+            ${{ runner.temp }}/homebrew.patch
+            ${{ runner.temp }}/INSTRUCTIONS.txt
+  upgrade:
+    if: github.ref == 'refs/heads/master' && github.ref_protected && github.repository == 'luisgsilva950/depwatcher'
+    environment: homebrew-promotion
+    runs-on: macos-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        schedule: [enabled, disabled]
+        old_version: ['0.5.1', '0.5.3']
+        migration: [before]
+        include:
+          - schedule: enabled
+            old_version: '0.5.1'
+            migration: after
+    env:
+      TAG: ${{ inputs.tag }}
+      TAG_SHA: ${{ inputs.tag_sha }}
+      SUMS_SHA256: ${{ inputs.sums_sha256 }}
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - name: Isolate Homebrew trust settings
+        run: echo "XDG_CONFIG_HOME=$RUNNER_TEMP/homebrew-config" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: $/.github/actions/setup-uv
+      - name: Verify release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/verified-release "$TAG" "$TAG_SHA" "$SUMS_SHA256" release
+      - name: Verify upgrades to the candidate formula
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          python3 scripts/homebrew-promote release Formula/depwatcher.rb
+          scripts/check-homebrew-upgrade "${{ matrix.schedule }}" "${{ matrix.old_version }}" "${TAG#v}" "${{ matrix.migration }}"

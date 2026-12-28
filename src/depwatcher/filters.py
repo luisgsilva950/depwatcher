@@ -25,7 +25,7 @@ def filter_findings(report, types, severities):
                 detail = osv.advisory_detail(identifier)
                 ratings = {}
                 for f in occurrences:
-                    key = (f['ecosystem'], f['package'])
+                    key = (f['ecosystem'], f['package'], f['version'])
                     if key not in ratings:
                         ratings[key] = osv.severity(detail, *key)
                     f['severity'] = ratings[key]
